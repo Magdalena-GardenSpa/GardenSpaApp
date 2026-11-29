@@ -2686,7 +2686,7 @@ function Opinie({reviews,setReviews,clients,offers,equipment,packages,vouchers,f
 }
 
 /* ================= RAPORT ================= */
-function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,costs,goCalendar,flash,setErr}){
+function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,costs,revenuePlans,goCalendar,flash,setErr}){
   const [showInvoicePending, setShowInvoicePending] = React.useState(false);
   const [showInvoiceIssued, setShowInvoiceIssued] = React.useState(false);
   const markInvoiceIssued = async (o) => {
