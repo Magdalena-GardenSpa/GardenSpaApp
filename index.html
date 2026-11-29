@@ -32,9 +32,9 @@
   nav.bottom button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;border:0;background:none;color:var(--muted);cursor:pointer;font-size:9.5px;padding:6px 2px}
   nav.bottom button .ic{font-size:18px}
   nav.bottom button.active{color:var(--green-d);font-weight:700}
-  .topbar{margin-bottom:18px}
-  .topbar h1{font-size:20px;color:var(--green-d)}
-  .topbar p{color:var(--muted);font-size:12.5px;margin-top:2px}
+  .topbar{margin-bottom:10px}
+  .topbar h1{font-size:18px;color:var(--green-d)}
+  .topbar p{color:var(--muted);font-size:11.5px;margin-top:1px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;box-shadow:0 1px 3px rgba(40,50,40,.04)}
   .grid{display:grid;gap:16px}
   .stat{display:flex;flex-direction:column;gap:4px}
@@ -65,6 +65,10 @@
   .field{margin-bottom:14px}
   .row2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
   .row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px}
+  .row4{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+  .stat.sm{padding:10px 12px;border-radius:10px}
+  .stat.sm .v{font-size:21px}
+  .stat.sm .l{font-size:10.5px;letter-spacing:.3px}
   .overlay{position:fixed;inset:0;background:rgba(20,30,22,.45);display:flex;align-items:flex-start;justify-content:center;padding:34px 14px;z-index:50;overflow-y:auto}
   .modal{background:#fff;border-radius:16px;width:100%;max-width:640px;padding:24px;box-shadow:0 18px 50px rgba(0,0,0,.25)}
   .modal h2{font-size:20px;color:var(--green-d);margin-bottom:16px}
@@ -88,6 +92,7 @@
   .calcell{aspect-ratio:1;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:12px;box-sizing:border-box}
   @media (max-width:480px){
     .row2,.row3{grid-template-columns:1fr}
+    .row4{grid-template-columns:repeat(2,1fr);gap:8px}
     .scroll-x{overflow-x:auto}
     table{min-width:480px}
   }
@@ -387,7 +392,9 @@ function offerMsg(o, name, settings, equipment, packages, tiers, clients, vouche
   if(addonNames.length) extras = extras ? extras + ', a do tego: ' + addonNames.join(', ') : 'W cenie: ' + addonNames.join(', ');
   let nudge = useTier && tierData.show_upsell && tierData.upsell_text ? ` ${tierData.upsell_text}` : '';
   const extraNames = (calc.extraEquip||[]).map(e=>e.name);
-  const setLine = extraNames.length ? ` + zestaw z: ${extraNames.join(', ')}` : '';
+  // Emoji do nazwy sprzętu (balia/sauna/inne)
+  const equipEmoji = (e) => /sauna/i.test(e.name||'') ? '🧖' : /balia|hot\s*tub/i.test(e.name||'') ? '🛁' : '•';
+  const equipLine = (e) => `${equipEmoji(e)} ${e.name}${e.capacity ? ` — ${e.capacity}` : ''}`;
   const customNames = (o.custom_items||[]).filter(c=>c.label).map(c=>`${c.label} (${fmt(c.price)})`);
   const customLine = customNames.length ? `\nDodatkowe ustalenia: ${customNames.join(', ')}.` : '';
   const payableNow = calc.total - calc.deposit;
@@ -400,12 +407,17 @@ function offerMsg(o, name, settings, equipment, packages, tiers, clients, vouche
   if(nudge) nudge = '\n' + nudge.trimStart();
   const nights = +(o.days ?? o.qty) || 1;
   const eqName = eq.name || '[wybierz sprzęt]';
-  // Pojemność głównego sprzętu + dodatkowych (jeśli zestaw)
-  const capBits = [];
-  if(eq.capacity) capBits.push(`${eq.name.toLowerCase().includes('sauna')?'sauna':'balia'} dla ${eq.capacity}`);
-  (calc.extraEquip||[]).forEach(e=>{ if(e.capacity) capBits.push(`${e.name.toLowerCase().includes('sauna')?'sauna':'balia'} dla ${e.capacity}`); });
-  const capLine = capBits.length ? `\n👥 ${capBits.join(' · ')}` : '';
-  const headLine = (useTier ? `${eqName}${setLine} — ${tier}` : `${eqName}${setLine} — ${nights} ${dobaForm(nights)}`).replace(/\s+/g,' ').replace(/\s+—/,' —');
+  const timeLabel = useTier ? tier : `${nights} ${dobaForm(nights)}`;
+  // headLine: pojedynczy sprzęt inline, zestaw — rozbity na linie z emoji + pojemnością każdego
+  let headLine, capLine = '';
+  if(calc.extraEquip && calc.extraEquip.length > 0){
+    const allEquip = [eq, ...calc.extraEquip];
+    const itemLines = allEquip.map(equipLine).join('\n');
+    headLine = `🎁 Zestaw — ${timeLabel}:\n${itemLines}`;
+  } else {
+    const capPart = eq.capacity ? ` (${eq.capacity})` : '';
+    headLine = `${equipEmoji(eq)} ${eqName}${capPart} — ${timeLabel}`.replace(/\s+/g,' ').replace(/\s+—/,' —');
+  }
   const extrasLine = extras ? `\n${extras}.` : '';
   const zadShown = Math.min(calc.zadatek, payableNow);
   // Voucher pokrywa całość - traktuj jak opłacone w całości (choć pole fully_paid nie było ustawione)
@@ -451,6 +463,7 @@ function App(){
   const [vouchers,setVouchers]=useState([]);
   const [reviews,setReviews]=useState([]);
   const [costs,setCosts]=useState([]);
+  const [revenuePlans,setRevenuePlans]=useState([]);
 
   const flash = t => { setMsg(t); setTimeout(()=>setMsg(null),3000); };
 
@@ -467,8 +480,9 @@ function App(){
         sbGet("gs_vouchers","order=created_at.desc"),
         sbGet("gs_reviews","order=created_at.desc"),
         sbGet("gs_costs","order=name"),
+        sbGet("gs_revenue_plans","order=period_key.desc"),
       ]);
-      const [s,e,p,t,c,o,v,r,co] = results;
+      const [s,e,p,t,c,o,v,r,co,rp] = results;
       if(s.status==="fulfilled" && s.value[0]) setSettings(prev=>({...prev,...s.value[0]}));
       if(e.status==="fulfilled") setEquipment(e.value);
       if(p.status==="fulfilled") setPackages(p.value);
@@ -478,6 +492,7 @@ function App(){
       if(v.status==="fulfilled") setVouchers(v.value);
       if(r.status==="fulfilled") setReviews(r.value);
       if(co.status==="fulfilled") setCosts(co.value);
+      if(rp.status==="fulfilled") setRevenuePlans(rp.value||[]);
       const failed = results.filter(x=>x.status==="rejected");
       if(failed.length) setErr("Część tabel jeszcze nie istnieje w Supabase — uruchom SQL na dole pliku źródłowego (sekcja komentarza) w SQL Editor. Szczegóły: " + String(failed[0].reason && failed[0].reason.message||failed[0].reason).slice(0,200));
     }catch(ex){ setErr(String(ex.message||ex)); }
@@ -507,8 +522,8 @@ function App(){
             {tab==="klienci" && <Klienci {...{clients,setClients,offers,equipment,settings,packages,tiers,vouchers,setOffers,flash,setErr,reload,setTab,goNewOffer,goOffer}}/>}
             {tab==="oferty" && <Oferty {...{offers,setOffers,equipment,packages,tiers,clients,setClients,settings,vouchers,setVouchers,flash,setErr,reload,focusOfferId:nav.focusOfferId,clearFocus:()=>setNav(n=>({...n,focusOfferId:null})),prefillPhone:nav.prefillPhone,clearPrefill:()=>setNav(n=>({...n,prefillPhone:null}))}}/>}
             {tab==="opinie" && <Opinie {...{reviews,setReviews,clients,offers,equipment,packages,vouchers,flash,setErr}}/>}
-            {tab==="raport" && <Raport {...{offers,equipment,settings,packages,clients,vouchers,costs,goCalendar}}/>}
-            {tab==="ustawienia" && <Ustawienia {...{settings,setSettings,equipment,setEquipment,packages,setPackages,tiers,setTiers,costs,setCosts,flash,setErr,reload}}/>}
+            {tab==="raport" && <Raport {...{offers,setOffers,equipment,settings,packages,clients,vouchers,costs,revenuePlans,goCalendar,flash,setErr}}/>}
+            {tab==="ustawienia" && <Ustawienia {...{settings,setSettings,equipment,setEquipment,packages,setPackages,tiers,setTiers,costs,setCosts,revenuePlans,setRevenuePlans,flash,setErr,reload}}/>}
           </>
         )}
       </div>
@@ -575,13 +590,11 @@ function Pulpit({equipment,offers,clients,settings,setTab,vouchers,goOffer}){
   return (
     <div>
       <div className="topbar"><div><h1>Pulpit</h1><p>Wynajem balii i sauny</p></div></div>
-      <div className="grid row2" style={{marginBottom:8}}>
-        <div className="card stat" style={{cursor:"pointer"}} onClick={()=>setDrill(drill==="del"?null:"del")}><div className="v">{deliveriesToday.length}</div><div className="l">🚚 Dostawy dziś</div></div>
-        <div className="card stat" style={{cursor:"pointer"}} onClick={()=>setDrill(drill==="pick"?null:"pick")}><div className="v">{pickupsToday.length}</div><div className="l">📦 Odbiory dziś</div></div>
-      </div>
-      <div className="grid row2" style={{marginBottom:drill?8:16}}>
-        <div className="card stat" style={{cursor:"pointer"}} onClick={()=>setDrill(drill==="prog"?null:"prog")}><div className="v">{inProgress.length}</div><div className="l">🔄 Trwające wynajmy</div></div>
-        <div className="card stat" style={{cursor:"pointer"}} onClick={()=>setDrill(drill==="free"?null:"free")}><div className="v">{freeCount}</div><div className="l">Wolny sprzęt dziś</div></div>
+      <div className="grid row4" style={{marginBottom:drill?8:12}}>
+        <div className="card stat sm" style={{cursor:"pointer"}} onClick={()=>setDrill(drill==="del"?null:"del")}><div className="v">{deliveriesToday.length}</div><div className="l">🚚 Dostawy dziś</div></div>
+        <div className="card stat sm" style={{cursor:"pointer"}} onClick={()=>setDrill(drill==="pick"?null:"pick")}><div className="v">{pickupsToday.length}</div><div className="l">📦 Odbiory dziś</div></div>
+        <div className="card stat sm" style={{cursor:"pointer"}} onClick={()=>setDrill(drill==="prog"?null:"prog")}><div className="v">{inProgress.length}</div><div className="l">🔄 Trwające</div></div>
+        <div className="card stat sm" style={{cursor:"pointer"}} onClick={()=>setDrill(drill==="free"?null:"free")}><div className="v">{freeCount}</div><div className="l">Wolny sprzęt</div></div>
       </div>
       {drill && <div className="card" style={{marginBottom:16,background:"#faf9f5"}}>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6}}>
@@ -596,54 +609,54 @@ function Pulpit({equipment,offers,clients,settings,setTab,vouchers,goOffer}){
                 </div>))
             : <div className="muted" style={{fontSize:12.5}}>Brak pozycji.</div>)}
       </div>}
-      <div style={{display:"flex",gap:10,marginBottom:20,flexWrap:"wrap"}}>
-        <button className="btn primary" onClick={()=>setTab("oferty")}>+ Nowa oferta / kalkulator</button>
-        <button className="btn ghost" onClick={()=>setTab("kalendarz")}>Sprawdź dostępność</button>
+      <div style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap"}}>
+        <button className="btn primary sm" onClick={()=>setTab("oferty")}>+ Nowa oferta / kalkulator</button>
+        <button className="btn ghost sm" onClick={()=>setTab("kalendarz")}>Sprawdź dostępność</button>
       </div>
-      <h3 style={{fontSize:12.5,color:"var(--muted)",textTransform:"uppercase",letterSpacing:.5,marginBottom:8}}>Dziś — wymaga uwagi</h3>
+      <h3 style={{fontSize:11.5,color:"var(--muted)",textTransform:"uppercase",letterSpacing:.5,margin:"4px 0 6px"}}>Dziś — wymaga uwagi</h3>
       {alerts.map((a,i)=>{
-        if(!a.o) return <div key={i} className="card" style={{display:"flex",gap:10,alignItems:"center",marginBottom:8,padding:"10px 14px"}}><span>{a.icon}</span><span>{a.text}</span></div>;
+        if(!a.o) return <div key={i} className="card" style={{display:"flex",gap:10,alignItems:"center",marginBottom:6,padding:"7px 11px",fontSize:12.5}}><span>{a.icon}</span><span>{a.text}</span></div>;
         const addr = a.o.delivery_address || (clients.find(c=>c.phone===a.o.phone)?.city) || "";
         const mapUrl = addr ? `https://maps.google.com/maps?q=${encodeURIComponent(addr+", Polska")}` : null;
         const smsText = a.kind==="delivery" ? `Cześć ${(clients.find(c=>c.phone===a.o.phone)?.name||a.o.name||"").split(" ")[0]}! Jestem w drodze z ${eqLabel(a.o)} 🌿 Zaraz będę!` : a.kind==="pickup" ? `Cześć! Przypominamy — dziś odbiór ${eqLabel(a.o)}. Daj znać kiedy najwygodniej 🌿` : `Cześć! Jutro ostatni dzień wynajmu ${eqLabel(a.o)} — przypominamy o odbiorze. 🌿`;
         const smsUrl = `sms:${a.o.phone.replace(/\s/g,"")}?body=${encodeURIComponent(smsText)}`;
-        return (<div key={i} className="card" style={{marginBottom:8,padding:"10px 14px"}}>
-          <div style={{display:"flex",gap:10,alignItems:"flex-start",cursor:"pointer"}} onClick={()=>goOffer(a.o)}>
-            <span style={{fontSize:16}}>{a.icon}</span>
-            <div style={{flex:1}}>
+        return (<div key={i} className="card" style={{marginBottom:6,padding:"8px 12px"}}>
+          <div style={{display:"flex",gap:8,alignItems:"flex-start",cursor:"pointer"}} onClick={()=>goOffer(a.o)}>
+            <span style={{fontSize:14}}>{a.icon}</span>
+            <div style={{flex:1,fontSize:12.5}}>
               <div>{a.text}</div>
-              {addr && <div className="muted" style={{fontSize:11.5,marginTop:2}}>📍 {addr}</div>}
+              {addr && <div className="muted" style={{fontSize:11,marginTop:1}}>📍 {addr}</div>}
             </div>
           </div>
-          <div style={{display:"flex",gap:6,marginTop:8,flexWrap:"wrap"}}>
-            <a className="btn ghost sm" href={`tel:${a.o.phone.replace(/\s/g,"")}`} onClick={e=>e.stopPropagation()}>📞 Zadzwoń</a>
-            <a className="btn ghost sm" href={smsUrl} onClick={e=>e.stopPropagation()}>💬 SMS</a>
-            {mapUrl && <a className="btn ghost sm" href={mapUrl} target="_blank" rel="noopener" onClick={e=>e.stopPropagation()}>🗺 Mapa</a>}
+          <div style={{display:"flex",gap:5,marginTop:5,flexWrap:"wrap"}}>
+            <a className="btn ghost sm" style={{padding:"4px 9px",fontSize:11.5}} href={`tel:${a.o.phone.replace(/\s/g,"")}`} onClick={e=>e.stopPropagation()}>📞 Zadzwoń</a>
+            <a className="btn ghost sm" style={{padding:"4px 9px",fontSize:11.5}} href={smsUrl} onClick={e=>e.stopPropagation()}>💬 SMS</a>
+            {mapUrl && <a className="btn ghost sm" style={{padding:"4px 9px",fontSize:11.5}} href={mapUrl} target="_blank" rel="noopener" onClick={e=>e.stopPropagation()}>🗺 Mapa</a>}
           </div>
         </div>);
       })}
       {tomorrowAlerts.length>0 && <>
-        <h3 style={{fontSize:12.5,color:"var(--muted)",textTransform:"uppercase",letterSpacing:.5,margin:"18px 0 8px"}}>📅 Jutro — przygotuj się ({tomorrowAlerts.length})</h3>
+        <h3 style={{fontSize:11.5,color:"var(--muted)",textTransform:"uppercase",letterSpacing:.5,margin:"12px 0 6px"}}>📅 Jutro — przygotuj się ({tomorrowAlerts.length})</h3>
         {tomorrowAlerts.map((a,i)=>{
           const addr = a.o.delivery_address || (clients.find(c=>c.phone===a.o.phone)?.city) || "";
           const smsText = a.kind==="delivery" ? `Cześć ${(clients.find(c=>c.phone===a.o.phone)?.name||a.o.name||"").split(" ")[0]}! Przypominamy — jutro dostawa ${eqLabel(a.o)} 🌿 Do zobaczenia!` : `Cześć! Przypominamy — jutro odbiór ${eqLabel(a.o)}. Daj znać kiedy najwygodniej 🌿`;
           const smsUrl = `sms:${a.o.phone.replace(/\s/g,"")}?body=${encodeURIComponent(smsText)}`;
-          return (<div key={i} className="card" style={{marginBottom:8,padding:"10px 14px",background:"#fcfbf5",border:"1px dashed #d4c89f"}}>
-            <div style={{display:"flex",gap:10,alignItems:"flex-start",cursor:"pointer"}} onClick={()=>goOffer(a.o)}>
-              <span style={{fontSize:16}}>{a.icon}</span>
-              <div style={{flex:1}}>
+          return (<div key={i} className="card" style={{marginBottom:6,padding:"8px 12px",background:"#fcfbf5",border:"1px dashed #d4c89f"}}>
+            <div style={{display:"flex",gap:8,alignItems:"flex-start",cursor:"pointer"}} onClick={()=>goOffer(a.o)}>
+              <span style={{fontSize:14}}>{a.icon}</span>
+              <div style={{flex:1,fontSize:12.5}}>
                 <div>{a.text}</div>
-                {addr && <div className="muted" style={{fontSize:11.5,marginTop:2}}>📍 {addr}</div>}
+                {addr && <div className="muted" style={{fontSize:11,marginTop:1}}>📍 {addr}</div>}
               </div>
             </div>
-            <div style={{display:"flex",gap:6,marginTop:8,flexWrap:"wrap"}}>
-              <a className="btn ghost sm" href={smsUrl} onClick={e=>e.stopPropagation()}>💬 Przypomnij SMS</a>
+            <div style={{display:"flex",gap:5,marginTop:5,flexWrap:"wrap"}}>
+              <a className="btn ghost sm" style={{padding:"4px 9px",fontSize:11.5}} href={smsUrl} onClick={e=>e.stopPropagation()}>💬 Przypomnij SMS</a>
             </div>
           </div>);
         })}
       </>}
       {reviewTargets.length>0 && <>
-        <h3 style={{fontSize:12.5,color:"var(--muted)",textTransform:"uppercase",letterSpacing:.5,margin:"18px 0 8px"}}>⭐ Poproś o opinię ({reviewTargets.length})</h3>
+        <h3 style={{fontSize:11.5,color:"var(--muted)",textTransform:"uppercase",letterSpacing:.5,margin:"12px 0 6px"}}>⭐ Poproś o opinię ({reviewTargets.length})</h3>
         {reviewTargets.map(o=>{
           const smsBase = settings.review_sms || "Cześć! Dziękujemy za wynajem u GardenSpa 🌿 Jeśli było super — podziel się swoją opinią! Twoja recenzja bardzo nam pomoże.";
           const links = [];
@@ -653,36 +666,36 @@ function Pulpit({equipment,offers,clients,settings,setTab,vouchers,goOffer}){
           const linksLine = links.length ? "\n\n"+links.join("\n") : "";
           const smsText = smsBase + linksLine;
           const smsUrl = `sms:${o.phone.replace(/\s/g,"")}?body=${encodeURIComponent(smsText)}`;
-          return (<div key={o.id} className="card" style={{marginBottom:8,padding:"10px 14px",background:"#fffbea",border:"1px solid #e5c88a"}}>
-            <div style={{display:"flex",gap:10,alignItems:"flex-start",cursor:"pointer"}} onClick={()=>goOffer(o)}>
-              <span style={{fontSize:16}}>⭐</span>
-              <div style={{flex:1}}>
+          return (<div key={o.id} className="card" style={{marginBottom:6,padding:"8px 12px",background:"#fffbea",border:"1px solid #e5c88a"}}>
+            <div style={{display:"flex",gap:8,alignItems:"flex-start",cursor:"pointer"}} onClick={()=>goOffer(o)}>
+              <span style={{fontSize:14}}>⭐</span>
+              <div style={{flex:1,fontSize:12.5}}>
                 <div><b>{nameOf(o)}</b> <span className="muted">— {eqLabel(o)}</span></div>
-                <div className="muted" style={{fontSize:11.5,marginTop:2}}>Wynajem {endLabel(o)}</div>
+                <div className="muted" style={{fontSize:11,marginTop:1}}>Wynajem {endLabel(o)}</div>
               </div>
             </div>
-            <div style={{display:"flex",gap:6,marginTop:8,flexWrap:"wrap"}}>
-              <a className="btn ghost sm" href={smsUrl} onClick={async e=>{ e.stopPropagation(); try{ await sbUpdate("gs_offers","id",o.id,{review_requested:true}); }catch(ex){} }}>💬 Wyślij SMS z prośbą o opinię</a>
+            <div style={{display:"flex",gap:5,marginTop:5,flexWrap:"wrap"}}>
+              <a className="btn ghost sm" style={{padding:"4px 9px",fontSize:11.5}} href={smsUrl} onClick={async e=>{ e.stopPropagation(); try{ await sbUpdate("gs_offers","id",o.id,{review_requested:true}); }catch(ex){} }}>💬 Wyślij SMS z prośbą o opinię</a>
             </div>
-            {links.length===0 && <div style={{fontSize:11,color:"#9a6b00",marginTop:6}}>⚠️ Dodaj linki do FB/Instagram w Ustawienia → Opinie i social, żeby klient wiedział gdzie zostawić opinię.</div>}
+            {links.length===0 && <div style={{fontSize:10.5,color:"#9a6b00",marginTop:4}}>⚠️ Dodaj linki do FB/Instagram w Ustawienia → Opinie i social.</div>}
           </div>);
         })}
       </>}
-      <h3 style={{fontSize:12.5,color:"var(--muted)",textTransform:"uppercase",letterSpacing:.5,margin:"18px 0 8px"}}>✅ Nadchodzące — zaakceptowane ({upcomingAccepted.length})</h3>
+      <h3 style={{fontSize:11.5,color:"var(--muted)",textTransform:"uppercase",letterSpacing:.5,margin:"12px 0 6px"}}>✅ Nadchodzące — zaakceptowane ({upcomingAccepted.length})</h3>
       {upcomingAccepted.length===0 && <div className="empty">Brak zaakceptowanych zleceń.</div>}
       {upcomingAccepted.map(o=>(
-        <div key={o.id} className="card" style={{display:"flex",justifyContent:"space-between",marginBottom:8,padding:"10px 14px",cursor:"pointer"}} onClick={()=>goOffer(o)}>
+        <div key={o.id} className="card" style={{display:"flex",justifyContent:"space-between",marginBottom:4,padding:"6px 11px",cursor:"pointer",fontSize:12.5}} onClick={()=>goOffer(o)}>
           <span>{eqLabel(o)} · {nameOf(o)}</span><span className="muted">{o.day}.{o.month+1}</span></div>))}
       {upcomingSent.length>0 && <>
-        <h3 style={{fontSize:12.5,color:"#9a6b00",textTransform:"uppercase",letterSpacing:.5,margin:"18px 0 8px"}}>⏳ Wysłane — oczekują zadatku ({upcomingSent.length})</h3>
+        <h3 style={{fontSize:11.5,color:"#9a6b00",textTransform:"uppercase",letterSpacing:.5,margin:"12px 0 6px"}}>⏳ Wysłane — oczekują zadatku ({upcomingSent.length})</h3>
         {upcomingSent.map(o=>(
-          <div key={o.id} className="card" style={{display:"flex",justifyContent:"space-between",marginBottom:8,padding:"10px 14px",cursor:"pointer",background:"#fdf7ea",border:"1px dashed #e5c88a"}} onClick={()=>goOffer(o)}>
+          <div key={o.id} className="card" style={{display:"flex",justifyContent:"space-between",marginBottom:4,padding:"6px 11px",cursor:"pointer",background:"#fdf7ea",border:"1px dashed #e5c88a",fontSize:12.5}} onClick={()=>goOffer(o)}>
             <span>{eqLabel(o)} · {nameOf(o)}</span><span style={{color:"#9a6b00",fontWeight:600}}>{o.day}.{o.month+1}</span></div>))}
       </>}
       {(vouchers||[]).filter(v=>isVoucherUsable(v)).length>0 && <>
-        <h3 style={{fontSize:12.5,color:"var(--muted)",textTransform:"uppercase",letterSpacing:.5,margin:"18px 0 8px"}}>🎁 Aktywne vouchery</h3>
+        <h3 style={{fontSize:11.5,color:"var(--muted)",textTransform:"uppercase",letterSpacing:.5,margin:"12px 0 6px"}}>🎁 Aktywne vouchery</h3>
         {vouchers.filter(v=>isVoucherUsable(v)).map(v=>{ const buyer=clients.find(c=>c.phone===v.buyer_phone); const st=voucherStatus(v);
-          return (<div key={v.id} className="card" style={{display:"flex",justifyContent:"space-between",marginBottom:8,padding:"10px 14px",cursor:"pointer"}} onClick={()=>setTab("oferty")}>
+          return (<div key={v.id} className="card" style={{display:"flex",justifyContent:"space-between",marginBottom:4,padding:"6px 11px",cursor:"pointer",fontSize:12.5}} onClick={()=>setTab("oferty")}>
             <span><b>{v.code}</b> · {displayName(v.buyer_phone,(buyer&&buyer.name)||v.buyer_name)}</span>
             <span className={"badge "+st.cls}>{st.label}</span>
           </div>); })}
@@ -1251,6 +1264,10 @@ function OfferFormModal({onClose, initial, equipment, packages, tiers, clients, 
           <div className="field"><label>Imię i nazwisko</label><input value={f.name} onChange={e=>set("name",e.target.value)}/></div>
         </div>
         <div className="field"><label>Miejscowość / adres dostawy</label><input value={f.delivery_address||""} onChange={e=>set("delivery_address",e.target.value)} placeholder="np. Oborniki"/></div>
+        <label style={{display:"flex",alignItems:"center",gap:8,marginBottom:10,padding:"8px 10px",background:"#fdf0d9",border:"1px solid #e5c88a",borderRadius:8,cursor:"pointer"}}>
+          <input type="checkbox" checked={!!f.invoice_required} onChange={e=>set("invoice_required",e.target.checked)} style={{width:16,height:16,flexShrink:0}}/>
+          <span style={{fontWeight:600,color:"#7a5500"}}>📄 Klient wymaga faktury</span>
+        </label>
         <div className="field">
           <label>📝 Notatka wewnętrzna (tylko dla Ciebie, nie trafia do klienta)</label>
           <textarea rows="2" value={f.internal_note||""} onChange={e=>set("internal_note",e.target.value)} placeholder="np. Klient chce wcześniejszą dostawę, zapłata gotówką, dodatkowy worek drewna..." style={{background:"#fffbea",border:"1px solid #e5c88a"}}/>
@@ -2669,8 +2686,27 @@ function Opinie({reviews,setReviews,clients,offers,equipment,packages,vouchers,f
 }
 
 /* ================= RAPORT ================= */
-function Raport({offers,equipment,settings,packages,clients,vouchers,costs,goCalendar}){
+function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,costs,goCalendar,flash,setErr}){
+  const [showInvoicePending, setShowInvoicePending] = React.useState(false);
+  const [showInvoiceIssued, setShowInvoiceIssued] = React.useState(false);
+  const markInvoiceIssued = async (o) => {
+    try{
+      const patch = {invoice_issued: true, invoice_date: new Date().toISOString().slice(0,10)};
+      await sbUpdate("gs_offers","id",o.id,patch);
+      setOffers && setOffers(p=>p.map(x=>x.id===o.id?{...x,...patch}:x));
+      flash && flash(`✅ ${displayName(o.phone,o.name)} — oznaczono jako zafakturowane`);
+    }catch(ex){ setErr && setErr(String(ex.message||ex)); }
+  };
+  const unmarkInvoice = async (o) => {
+    try{
+      const patch = {invoice_issued: false};
+      await sbUpdate("gs_offers","id",o.id,patch);
+      setOffers && setOffers(p=>p.map(x=>x.id===o.id?{...x,...patch}:x));
+      flash && flash(`⬜ ${displayName(o.phone,o.name)} — cofnięto oznaczenie faktury`);
+    }catch(ex){ setErr && setErr(String(ex.message||ex)); }
+  };
   const [period,setPeriod]=useState("month");
+  const [selectedKey,setSelectedKey]=useState(null); // null = bieżący
   const [showRoi,setShowRoi]=useState(false);
   const monthlyCosts = costs.filter(c=>c.period==="monthly").reduce((s,c)=>s+(+c.amount||0),0);
   const oneOffCosts = costs.filter(c=>c.period==="once").reduce((s,c)=>s+(+c.amount||0),0);
@@ -2718,7 +2754,19 @@ function Raport({offers,equipment,settings,packages,clients,vouchers,costs,goCal
   }).reverse();
 
   const curKey = periodKey({year:today.getFullYear(),month:today.getMonth()});
-  const thisMonthRevenue = revenueForOffers(byPeriod[curKey]||[]);
+  const activeKey = selectedKey || curKey;
+  // Lista dostępnych okresów = wszystkie z danymi + bieżący + 11 poprzednich
+  const availableKeys = React.useMemo(()=>{
+    const s = new Set(Object.keys(byPeriod));
+    s.add(curKey);
+    for(let i=1;i<=11;i++){
+      if(period==="year"){ s.add(String(today.getFullYear()-i)); }
+      else if(period==="quarter"){ const d=new Date(today.getFullYear(),today.getMonth()-3*i,1); s.add(`${d.getFullYear()}-Q${Math.floor(d.getMonth()/3)+1}`); }
+      else { const d=new Date(today.getFullYear(),today.getMonth()-i,1); s.add(`${d.getFullYear()}-${d.getMonth()}`); }
+    }
+    return [...s].sort().reverse();
+  },[period,Object.keys(byPeriod).join(",")]);
+  const thisMonthRevenue = revenueForOffers(byPeriod[activeKey]||[]);
   const thisMonthNet = thisMonthRevenue - monthlyCosts;
   const marginPct = thisMonthRevenue>0 ? Math.round((thisMonthNet/thisMonthRevenue)*100) : 0;
   const allTimeRevenue = revenueForOffers(realized);
@@ -2766,19 +2814,44 @@ function Raport({offers,equipment,settings,packages,clients,vouchers,costs,goCal
   const yoyPct = prevYearRev>0 ? Math.round(((thisYearRev-prevYearRev)/prevYearRev)*100) : (thisYearRev>0 ? 100 : 0);
   const yoyAbs = thisYearRev - prevYearRev;
 
+  const periodWord = period==="month" ? "miesiąc" : period==="quarter" ? "kwartał" : "rok";
+  const periodLabelActive = periodLabel(activeKey);
   return (
     <div>
       <div className="topbar"><div><h1>Raport</h1><p>Przychody, koszty, ROI</p></div></div>
-      <div className="grid row2" style={{marginBottom:12}}>
-        <div className="card stat"><div className="v">{fmt(thisMonthRevenue)}</div><div className="l">Przychód (ten miesiąc)</div></div>
-        <div className="card stat"><div className="v" style={{color:"#b3261e"}}>{fmt(monthlyCosts)}</div><div className="l">Koszty (miesięcznie)</div></div>
+      <div className="card" style={{marginBottom:12,padding:"10px 12px",background:"#f0f7f1",border:"1px solid var(--green)"}}>
+        <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:8}}>
+          <span style={{fontSize:12,fontWeight:700,color:"var(--green-d)",textTransform:"uppercase",letterSpacing:.3}}>📊 Dane za:</span>
+          <div style={{display:"flex",gap:6}}>
+            {["month","quarter","year"].map(p=>(<button key={p} className={"btn sm "+(period===p?"primary":"ghost")} onClick={()=>{setPeriod(p); setSelectedKey(null);}}>{p==="month"?"Miesiąc":p==="quarter"?"Kwartał":"Rok"}</button>))}
+          </div>
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:6,flexWrap:"wrap"}}>
+          {(()=>{
+            const idx = availableKeys.indexOf(activeKey);
+            const canPrev = idx >= 0 && idx < availableKeys.length-1;
+            const canNext = idx > 0;
+            return (<>
+              <button className="btn ghost sm" style={{padding:"4px 10px",opacity:canPrev?1:0.4}} disabled={!canPrev} onClick={()=>setSelectedKey(availableKeys[idx+1])} title="Poprzedni">‹</button>
+              <select value={activeKey} onChange={e=>setSelectedKey(e.target.value)} style={{flex:1,padding:"6px 10px",borderRadius:7,border:"1px solid var(--line)",background:"#fff",fontSize:13,fontWeight:600,color:"var(--green-d)"}}>
+                {availableKeys.map(k=>(<option key={k} value={k}>{periodLabel(k)}{k===curKey?" (bieżący)":""}</option>))}
+              </select>
+              <button className="btn ghost sm" style={{padding:"4px 10px",opacity:canNext?1:0.4}} disabled={!canNext} onClick={()=>setSelectedKey(availableKeys[idx-1])} title="Następny">›</button>
+              {activeKey!==curKey && <button className="btn ghost sm" style={{padding:"4px 10px",fontSize:11}} onClick={()=>setSelectedKey(null)}>↺ Dziś</button>}
+            </>);
+          })()}
+        </div>
       </div>
-      <div className="grid row2" style={{marginBottom:16}}>
-        <div className="card stat"><div className="v" style={{color:thisMonthNet>=0?"var(--green-d)":"#b3261e"}}>{fmt(thisMonthNet)}</div><div className="l">Zysk netto (ten miesiąc)</div></div>
-        <div className="card stat"><div className="v">{marginPct}%</div><div className="l">Marża</div></div>
+      <div className="grid row2" style={{marginBottom:8}}>
+        <div className="card stat sm"><div className="v">{fmt(thisMonthRevenue)}</div><div className="l">Przychód · {periodLabelActive}</div></div>
+        <div className="card stat sm"><div className="v" style={{color:"#b3261e"}}>{fmt(monthlyCosts)}</div><div className="l">Koszty (miesięcznie)</div></div>
+      </div>
+      <div className="grid row2" style={{marginBottom:12}}>
+        <div className="card stat sm"><div className="v" style={{color:thisMonthNet>=0?"var(--green-d)":"#b3261e"}}>{fmt(thisMonthNet)}</div><div className="l">Zysk netto · {periodLabelActive}</div></div>
+        <div className="card stat sm"><div className="v">{marginPct}%</div><div className="l">Marża</div></div>
       </div>
       {(()=>{
-        const curMonthOffers = (byPeriod[curKey]||[]);
+        const curMonthOffers = (byPeriod[activeKey]||[]);
         // TYLKO oferty gdzie klient wymaga faktury (checkbox w formularzu)
         const requiresInvoice = curMonthOffers.filter(o=>o.invoice_required);
         const invoicedList = requiresInvoice.filter(o=>o.invoice_issued);
@@ -2787,25 +2860,116 @@ function Raport({offers,equipment,settings,packages,clients,vouchers,costs,goCal
         const notInvoicedSum = revenueForOffers(notInvoicedList);
         const allTimeInvoicedList = realized.filter(o=>o.invoice_issued);
         const allTimeInvoicedSum = revenueForOffers(allTimeInvoicedList);
-        const periodLabelText = periodLabel(curKey);
+        const periodLabelText = periodLabel(activeKey);
         return (
         <div className="card" style={{marginBottom:16,padding:14,background:"#f0f7f1",border:"1px solid var(--green)"}}>
           <div style={{fontSize:12,fontWeight:700,color:"var(--green-d)",textTransform:"uppercase",letterSpacing:.4,marginBottom:4}}>📄 Faktury (tylko gdzie klient wymaga)</div>
-          <div style={{fontSize:11,color:"var(--muted)",marginBottom:10}}>Okres: <b>{periodLabelText}</b> · zmień powyżej: Miesiąc / Kwartał / Rok</div>
-          <div style={{display:"flex",justifyContent:"space-between",fontSize:13,marginBottom:5}}>
-            <span>✅ Wystawione ({invoicedList.length} z {requiresInvoice.length})</span>
-            <span style={{fontWeight:700,color:invoicedList.length>0?"var(--green-d)":"var(--muted)"}}>{fmt(invoicedSum)}</span>
-          </div>
-          <div style={{display:"flex",justifyContent:"space-between",fontSize:13,marginBottom:5}}>
-            <span style={{color:notInvoicedList.length>0?"#9a6b00":"var(--muted)"}}>⏳ Do wystawienia — {notInvoicedList.length}</span>
+          <div style={{fontSize:11,color:"var(--muted)",marginBottom:10}}>Okres: <b>{periodLabelText}</b></div>
+
+          {/* ⏳ DO WYSTAWIENIA — rozwijana lista */}
+          <div onClick={()=>notInvoicedList.length && setShowInvoicePending(v=>!v)} style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontSize:13,marginBottom:5,cursor:notInvoicedList.length?"pointer":"default",padding:"6px 8px",background:notInvoicedList.length>0?"#fdf0d9":"transparent",borderRadius:6}}>
+            <span style={{color:notInvoicedList.length>0?"#9a6b00":"var(--muted)",fontWeight:notInvoicedList.length>0?700:400}}>
+              {notInvoicedList.length>0 ? (showInvoicePending?"▾":"▸")+" " : ""}⏳ Do wystawienia — {notInvoicedList.length}
+            </span>
             <span style={{fontWeight:600,color:notInvoicedList.length>0?"#9a6b00":"var(--muted)"}}>{fmt(notInvoicedSum)}</span>
           </div>
+          {showInvoicePending && notInvoicedList.length>0 && (
+            <div style={{marginBottom:10,paddingLeft:4}}>
+              {notInvoicedList.map(o=>{
+                const c = clients.find(x=>x.phone===o.phone);
+                const calc = computeCalc(o,equipment,settings,packages,clients,vouchers);
+                const rev = netOf(o,calc);
+                const eq = equipment.find(e=>e.id===o.equipment_id);
+                return (
+                  <div key={o.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,padding:"8px 10px",background:"#fff",border:"1px solid #e5c88a",borderRadius:6,marginBottom:6}}>
+                    <div style={{flex:1,minWidth:0}}>
+                      <div style={{fontSize:13,fontWeight:600,color:"#7a5500"}}>{displayName(o.phone,o.name)}{c?.client_type==="company" && c?.nip ? ` · NIP ${c.nip}` : ""}</div>
+                      <div style={{fontSize:11,color:"var(--muted)",marginTop:2}}>
+                        {new Date(o.year,o.month,o.day).toLocaleDateString('pl-PL')} · {eq?.name||"—"} · <b>{fmt(rev)}</b>
+                      </div>
+                    </div>
+                    <button className="btn primary sm" style={{whiteSpace:"nowrap",fontSize:11}} onClick={()=>markInvoiceIssued(o)}>✅ Wystaw</button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* ✅ WYSTAWIONE — rozwijana lista */}
+          <div onClick={()=>invoicedList.length && setShowInvoiceIssued(v=>!v)} style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontSize:13,marginBottom:5,cursor:invoicedList.length?"pointer":"default",padding:"6px 8px"}}>
+            <span style={{fontWeight:invoicedList.length?600:400}}>
+              {invoicedList.length>0 ? (showInvoiceIssued?"▾":"▸")+" " : ""}✅ Wystawione ({invoicedList.length} z {requiresInvoice.length})
+            </span>
+            <span style={{fontWeight:700,color:invoicedList.length>0?"var(--green-d)":"var(--muted)"}}>{fmt(invoicedSum)}</span>
+          </div>
+          {showInvoiceIssued && invoicedList.length>0 && (
+            <div style={{marginBottom:10,paddingLeft:4}}>
+              {invoicedList.map(o=>{
+                const c = clients.find(x=>x.phone===o.phone);
+                const calc = computeCalc(o,equipment,settings,packages,clients,vouchers);
+                const rev = netOf(o,calc);
+                const eq = equipment.find(e=>e.id===o.equipment_id);
+                return (
+                  <div key={o.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,padding:"8px 10px",background:"#fff",border:"1px solid #cfe0d1",borderRadius:6,marginBottom:6}}>
+                    <div style={{flex:1,minWidth:0}}>
+                      <div style={{fontSize:13,fontWeight:600,color:"var(--green-d)"}}>{displayName(o.phone,o.name)}{c?.client_type==="company" && c?.nip ? ` · NIP ${c.nip}` : ""}</div>
+                      <div style={{fontSize:11,color:"var(--muted)",marginTop:2}}>
+                        {new Date(o.year,o.month,o.day).toLocaleDateString('pl-PL')} · {eq?.name||"—"} · <b>{fmt(rev)}</b>
+                        {o.invoice_date && <> · 📄 wystawiono {new Date(o.invoice_date).toLocaleDateString('pl-PL')}</>}
+                      </div>
+                    </div>
+                    <button className="btn ghost sm" style={{whiteSpace:"nowrap",fontSize:11}} onClick={()=>unmarkInvoice(o)}>↩ Cofnij</button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           <div style={{display:"flex",justifyContent:"space-between",fontSize:12,color:"var(--muted)",paddingTop:8,borderTop:"1px dashed #cfe0d1",marginTop:6}}>
             <span>Łącznie wystawione od początku ({allTimeInvoicedList.length} szt.)</span>
             <span style={{fontWeight:600}}>{fmt(allTimeInvoicedSum)}</span>
           </div>
         </div>);
       })()}
+
+      {/* 🎯 PLAN vs REALIZACJA dla wybranego okresu */}
+      {(()=>{
+        const plan = (revenuePlans||[]).find(p=>p.period_type===period && p.period_key===activeKey);
+        if(!plan) return (
+          <div className="card" style={{marginBottom:16,padding:12,background:"#fcfbf5",border:"1px dashed #d4c89f"}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+              <div>
+                <div style={{fontSize:12,fontWeight:700,color:"#9a6b00"}}>🎯 Plan zarobkowy na {periodLabelActive}</div>
+                <div style={{fontSize:11,color:"var(--muted)",marginTop:2}}>Brak planu — dodaj w Ustawienia → Plan zarobkowy</div>
+              </div>
+              <span style={{fontSize:11,color:"#9a6b00"}}>— zł</span>
+            </div>
+          </div>
+        );
+        const target = +plan.target_revenue || 0;
+        const realized = thisMonthRevenue;
+        const pct = target>0 ? Math.round((realized/target)*100) : 0;
+        const remaining = Math.max(0, target - realized);
+        const color = pct >= 100 ? "var(--green-d)" : pct >= 75 ? "#e0a800" : "#9a6b00";
+        return (
+          <div className="card" style={{marginBottom:16,padding:14,background:"#f0f7f1",border:"1px solid var(--green)"}}>
+            <div style={{fontSize:12,fontWeight:700,color:"var(--green-d)",textTransform:"uppercase",letterSpacing:.4,marginBottom:8}}>🎯 Plan zarobkowy · {periodLabelActive}</div>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:5}}>
+              <span style={{fontSize:13}}>Zrealizowano</span>
+              <span style={{fontSize:16,fontWeight:700,color}}>{fmt(realized)} / {fmt(target)}</span>
+            </div>
+            <div style={{height:14,borderRadius:7,background:"#e3ede4",overflow:"hidden",marginBottom:6}}>
+              <div style={{width:Math.min(100,pct)+"%",height:"100%",background:color,transition:"width .3s"}}/>
+            </div>
+            <div style={{display:"flex",justifyContent:"space-between",fontSize:12}}>
+              <span style={{color,fontWeight:700}}>{pct}% planu</span>
+              {remaining>0 ? <span style={{color:"var(--muted)"}}>pozostało: <b>{fmt(remaining)}</b></span> : <span style={{color:"var(--green-d)",fontWeight:600}}>✅ Plan osiągnięty! (+{fmt(realized-target)})</span>}
+            </div>
+            {plan.note && <div className="muted" style={{fontSize:11,marginTop:6,fontStyle:"italic"}}>💬 {plan.note}</div>}
+          </div>
+        );
+      })()}
+
       <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"18px 0 8px"}}>💰 Cash Flow — wpływy w następnych 30 dniach</h3>
       <div className="card" style={{marginBottom:12,padding:14,background:"#f0f7f1",border:"1px solid var(--green)"}}>
         <div style={{fontSize:11,color:"var(--muted)",marginBottom:8}}>Przewidywane wpływy z zaakceptowanych i wysłanych ofert z terminem w okresie 30 dni</div>
@@ -2873,10 +3037,7 @@ function Raport({offers,equipment,settings,packages,clients,vouchers,costs,goCal
         <div style={{height:8,borderRadius:4,background:"var(--line)",overflow:"hidden",marginTop:6}}><div style={{width:setSharePct+"%",height:"100%",background:"var(--gold)"}}/></div>
         <div className="muted" style={{fontSize:11,marginTop:4}}>Udział zestawów w przychodzie</div>
       </div>
-      <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"18px 0 8px"}}>Podsumowanie okresowe</h3>
-      <div style={{display:"flex",gap:6,marginBottom:10}}>
-        {["month","quarter","year"].map(p=>(<button key={p} className={"btn sm "+(period===p?"primary":"ghost")} onClick={()=>setPeriod(p)}>{p==="month"?"Miesiąc":p==="quarter"?"Kwartał":"Rok"}</button>))}
-      </div>
+      <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"18px 0 8px"}}>Podsumowanie okresowe ({period==="month"?"miesięczne":period==="quarter"?"kwartalne":"roczne"})</h3>
       {periodSummary.length===0 && <div className="empty">Brak zrealizowanych/zaakceptowanych zleceń do podsumowania.</div>}
       {periodSummary.map((m,i)=>(<div key={i} className="card" style={{marginBottom:8,cursor:"pointer"}} onClick={()=>goCalendar&&goCalendar(m.ym.y,m.ym.m)}>
         <div style={{display:"flex",justifyContent:"space-between",fontWeight:700,color:"var(--green-d)"}}><span>{m.label} <span style={{fontSize:11,fontWeight:400,color:"var(--muted)"}}>→ kalendarz</span></span><span className="muted" style={{fontWeight:400}}>{m.count} zlec.{m.setCount?` · 🔗 ${m.setCount}`:""}</span></div>
@@ -2900,7 +3061,7 @@ function Raport({offers,equipment,settings,packages,clients,vouchers,costs,goCal
 }
 
 /* ================= USTAWIENIA ================= */
-function Ustawienia({settings,setSettings,equipment,setEquipment,packages,setPackages,tiers,setTiers,costs,setCosts,flash,setErr,reload}){
+function Ustawienia({settings,setSettings,equipment,setEquipment,packages,setPackages,tiers,setTiers,costs,setCosts,revenuePlans,setRevenuePlans,flash,setErr,reload}){
   const [mod,setMod]=useState(null);
   const saveSettings = async (patch) => {
     try{ await sbUpdate("gs_settings","id",1,patch); setSettings(p=>({...p,...patch})); flash("Zapisano ustawienia."); }
@@ -2920,9 +3081,35 @@ function Ustawienia({settings,setSettings,equipment,setEquipment,packages,setPac
   const addCost = async () => { try{ const ins = await sbInsert("gs_costs",{name:"Nowy koszt",amount:0,period:"monthly"}); setCosts(p=>[...p,ins[0]]); }catch(ex){setErr(String(ex.message||ex));} };
   const delCost = async (id) => { try{ await sbDelete("gs_costs",id); setCosts(p=>p.filter(c=>c.id!==id)); }catch(ex){setErr(String(ex.message||ex));} };
 
+  // === Plan zarobkowy ===
+  const [planType, setPlanType] = React.useState("month");
+  const [planYear, setPlanYear] = React.useState(new Date().getFullYear());
+  const [planMonth, setPlanMonth] = React.useState(new Date().getMonth());
+  const [planQuarter, setPlanQuarter] = React.useState(Math.floor(new Date().getMonth()/3)+1);
+  const planKey = planType==="year" ? String(planYear) : planType==="quarter" ? `${planYear}-Q${planQuarter}` : `${planYear}-${planMonth}`;
+  const planLabel = (type,key) => { if(type==="year") return key; if(type==="quarter"){const [y,q]=key.split("-Q"); return `${q} kw. ${y}`;} const [y,m]=key.split("-").map(Number); return `${MONTHS[m]} ${y}`; };
+  const addPlan = async (target, note) => {
+    try{
+      // Czy już istnieje?
+      const existing = (revenuePlans||[]).find(p=>p.period_type===planType && p.period_key===planKey);
+      if(existing){
+        await sbUpdate("gs_revenue_plans","id",existing.id,{target_revenue:+target||0, note:note||""});
+        setRevenuePlans(p=>p.map(x=>x.id===existing.id?{...x,target_revenue:+target||0,note:note||""}:x));
+        flash(`✅ Zaktualizowano plan na ${planLabel(planType,planKey)}: ${fmt(+target||0)}`);
+      } else {
+        const ins = await sbInsert("gs_revenue_plans",{period_type:planType, period_key:planKey, target_revenue:+target||0, note:note||""});
+        setRevenuePlans(p=>[...p,ins[0]]);
+        flash(`✅ Dodano plan na ${planLabel(planType,planKey)}: ${fmt(+target||0)}`);
+      }
+    }catch(ex){ setErr(String(ex.message||ex)); }
+  };
+  const updPlan = async (id, patch) => { try{ await sbUpdate("gs_revenue_plans","id",id,patch); setRevenuePlans(p=>p.map(x=>x.id===id?{...x,...patch}:x)); }catch(ex){ setErr(String(ex.message||ex)); } };
+  const delPlan = async (id) => { try{ await sbDelete("gs_revenue_plans",id); setRevenuePlans(p=>p.filter(x=>x.id!==id)); }catch(ex){ setErr(String(ex.message||ex)); } };
+
   const MODULES = [
     ["equipment","🛁","Sprzęt",`${equipment.length} pozycji`,"base"],
     ["costs","💰","Koszty stałe",`${costs.length} pozycji`,"base"],
+    ["revenue_plans","🎯","Plan zarobkowy",`${(revenuePlans||[]).length} planów`,"base"],
     ["transport","🚐","Transport","km w cenie i stawka","base"],
     ["payments","💳","Płatności","zadatek, BLIK","base"],
     ["packages","🎁","Pakiety / dodatki",`${packages.length} pozycji`,"marketing"],
@@ -3078,6 +3265,67 @@ function Ustawienia({settings,setSettings,equipment,setEquipment,packages,setPac
         </div>
       </div>))}
       <button className="btn ghost" style={{marginBottom:20}} onClick={addCost}>+ Dodaj koszt</button>
+      </>)}
+
+      {mod==="revenue_plans" && (<>
+      <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"0 0 8px"}}>🎯 Plan zarobkowy na przyszłe okresy</h3>
+      <div className="card" style={{marginBottom:12,background:"#f0f7f1",border:"1px solid var(--green)"}}>
+        <div style={{fontSize:12,fontWeight:700,color:"var(--green-d)",marginBottom:8}}>➕ Dodaj / zaktualizuj plan</div>
+        <div style={{display:"flex",gap:6,marginBottom:8,flexWrap:"wrap"}}>
+          {["month","quarter","year"].map(p=>(<button key={p} className={"btn sm "+(planType===p?"primary":"ghost")} onClick={()=>setPlanType(p)}>{p==="month"?"Miesiąc":p==="quarter"?"Kwartał":"Rok"}</button>))}
+        </div>
+        <div style={{display:"flex",gap:6,marginBottom:8,flexWrap:"wrap"}}>
+          <select value={planYear} onChange={e=>setPlanYear(+e.target.value)} style={{padding:"6px 10px",borderRadius:7,border:"1px solid var(--line)"}}>
+            {[0,1,2,3].map(off=>{const y=new Date().getFullYear()+off; return <option key={y} value={y}>{y}</option>;})}
+          </select>
+          {planType==="month" && (
+            <select value={planMonth} onChange={e=>setPlanMonth(+e.target.value)} style={{flex:1,padding:"6px 10px",borderRadius:7,border:"1px solid var(--line)"}}>
+              {MONTHS.map((m,i)=>(<option key={i} value={i}>{m}</option>))}
+            </select>
+          )}
+          {planType==="quarter" && (
+            <select value={planQuarter} onChange={e=>setPlanQuarter(+e.target.value)} style={{flex:1,padding:"6px 10px",borderRadius:7,border:"1px solid var(--line)"}}>
+              {[1,2,3,4].map(q=>(<option key={q} value={q}>{q} kwartał</option>))}
+            </select>
+          )}
+        </div>
+        <div style={{fontSize:11,color:"var(--muted)",marginBottom:6}}>Okres: <b>{planLabel(planType,planKey)}</b></div>
+        {(()=>{
+          const existing = (revenuePlans||[]).find(p=>p.period_type===planType && p.period_key===planKey);
+          const [targetVal, noteVal] = [existing?.target_revenue||"", existing?.note||""];
+          let tgtRef, noteRef;
+          return (<>
+            <div className="row2">
+              <div><label style={{fontSize:11,color:"var(--muted)"}}>Planowany przychód (zł)</label>
+                <input ref={el=>tgtRef=el} type="number" defaultValue={targetVal} key={planKey+"-t"} placeholder="np. 15000"/>
+              </div>
+              <div><label style={{fontSize:11,color:"var(--muted)"}}>Notatka (opcjonalnie)</label>
+                <input ref={el=>noteRef=el} defaultValue={noteVal} key={planKey+"-n"} placeholder="np. sezon świąteczny"/>
+              </div>
+            </div>
+            <button className="btn primary sm" style={{marginTop:8}} onClick={()=>addPlan(tgtRef?.value, noteRef?.value)}>
+              {existing ? "💾 Zaktualizuj plan" : "➕ Dodaj plan"}
+            </button>
+          </>);
+        })()}
+      </div>
+
+      <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"14px 0 8px"}}>Istniejące plany</h3>
+      {(revenuePlans||[]).length===0 && <div className="empty">Brak zapisanych planów. Dodaj pierwszy powyżej.</div>}
+      {(revenuePlans||[]).slice().sort((a,b)=>String(b.period_key).localeCompare(String(a.period_key))).map(p=>(
+        <div key={p.id} className="card" style={{marginBottom:8,padding:"10px 12px",display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
+          <div style={{flex:1,minWidth:150}}>
+            <div style={{fontWeight:700,color:"var(--green-d)"}}>
+              {p.period_type==="year"?"📅 Rok":p.period_type==="quarter"?"📅 Kwartał":"📅 Miesiąc"}: {planLabel(p.period_type,p.period_key)}
+            </div>
+            {p.note && <div style={{fontSize:11,color:"var(--muted)",fontStyle:"italic",marginTop:2}}>💬 {p.note}</div>}
+          </div>
+          <input type="number" defaultValue={p.target_revenue} onBlur={e=>updPlan(p.id,{target_revenue:+e.target.value||0})} style={{width:110,fontWeight:700,textAlign:"right"}}/>
+          <span style={{fontSize:12}}>zł</span>
+          <button className="btn danger sm" onClick={()=>{ if(confirm("Usunąć plan "+planLabel(p.period_type,p.period_key)+"?")) delPlan(p.id); }}>Usuń</button>
+        </div>
+      ))}
+      <div className="muted" style={{fontSize:11,marginTop:10}}>ℹ️ Plan pojawi się w Raporcie — pasek postępu pokaże % realizacji dla wybranego okresu.</div>
       </>)}
 
       {mod==="transport" && (<>
