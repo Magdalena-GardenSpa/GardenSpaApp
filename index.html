@@ -2798,6 +2798,22 @@ function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,c
   const periodLabel = key => { if(period==="year") return key; if(period==="quarter"){ const [y,q]=key.split("-Q"); return `${q} kw. ${y}`; } const [y,m]=key.split("-").map(Number); return `${MONTHS[m]} ${y}`; };
   const byPeriod={}; realized.forEach(o=>{ const k=periodKey(o); (byPeriod[k]=byPeriod[k]||[]).push(o); });
   const keyToYm = key => { if(period==="month"){ const [y,m]=key.split("-").map(Number); return {y,m}; } if(period==="quarter"){ const [y,q]=key.split("-Q"); return {y:+y,m:(+q-1)*3}; } return {y:+key,m:0}; };
+  // Helper: cel (target) planu zarobkowego dla dowolnego klucza okresu — zgodny z Raportem u góry.
+  // Priorytet: (1) indywidualny plan dla dokładnie tego okresu
+  //            (2) domyślny per-rok (dla month/quarter — klucz=rok)
+  //            (3) 0
+  const planTargetFor = k => {
+    const indiv = (revenuePlans||[]).find(p=>p.period_type===period && p.period_key===k);
+    if(indiv) return {target:+indiv.target_revenue||0, source:"individual"};
+    const yr = period==="year" ? k : String(k).split("-")[0];
+    const defType = period==="month" ? "month_default" : period==="quarter" ? "quarter_default" : null;
+    if(defType){
+      const def = (revenuePlans||[]).find(p=>p.period_type===defType && p.period_key===yr);
+      if(def) return {target:+def.target_revenue||0, source:"default_year"};
+    }
+    return {target:0, source:"none"};
+  };
+
   const periodSummary = Object.keys(byPeriod).sort((a,b)=>periodKeyToDate(period,a)-periodKeyToDate(period,b)).map(k=>{
     const list=byPeriod[k]; const rev=revenueForOffers(list); const net=rev-monthlyCosts;
     const sets=list.filter(isSet); const setRev=revenueForOffers(sets);
@@ -2805,9 +2821,11 @@ function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,c
     const byEq={}; list.forEach(o=>{ const calc=computeCalc(o,equipment,settings,packages,clients,vouchers); const k=isSet(o)?("SET:"+setLabel(o)):o.equipment_id; byEq[k]=(byEq[k]||0)+netOf(o,calc); });
     let bestId=null,bestRev=-1; Object.entries(byEq).forEach(([id,r])=>{ if(r>bestRev){bestRev=r;bestId=id;} });
     const bestName = bestId && bestId.startsWith("SET:") ? "🔗 "+bestId.slice(4) : ((equipment.find(e=>e.id===bestId)||{}).name||"—");
+    const {target, source} = planTargetFor(k);
+    const targetPct = target>0 ? Math.round((rev/target)*100) : 0;
     return {label:periodLabel(k), ym:keyToYm(k), revenue:rev, net, count:list.length, setCount:sets.length, setRev,
       planRev:revenueForOffers(planList), planCount:planList.length, doneRev:revenueForOffers(doneList), doneCount:doneList.length,
-      bestName, bestRev:bestRev>0?bestRev:0};
+      bestName, bestRev:bestRev>0?bestRev:0, target, targetSource:source, targetPct};
   }).reverse();
 
   const curKey = periodKey({year:today.getFullYear(),month:today.getMonth()});
@@ -3120,16 +3138,37 @@ function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,c
       </div>
       <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"18px 0 8px"}}>Podsumowanie okresowe ({period==="month"?"miesięczne":period==="quarter"?"kwartalne":"roczne"})</h3>
       {periodSummary.length===0 && <div className="empty">Brak zrealizowanych/zaakceptowanych zleceń do podsumowania.</div>}
-      {periodSummary.map((m,i)=>(<div key={i} className="card" style={{marginBottom:8,cursor:"pointer"}} onClick={()=>goCalendar&&goCalendar(m.ym.y,m.ym.m)}>
-        <div style={{display:"flex",justifyContent:"space-between",fontWeight:700,color:"var(--green-d)"}}><span>{m.label} <span style={{fontSize:11,fontWeight:400,color:"var(--muted)"}}>→ kalendarz</span></span><span className="muted" style={{fontWeight:400}}>{m.count} zlec.{m.setCount?` · 🔗 ${m.setCount}`:""}</span></div>
-        <div style={{display:"flex",justifyContent:"space-between",fontSize:12,marginTop:3}}><span className="muted">Przychód: {fmt(m.revenue)}</span><span style={{color:m.net>=0?"var(--green-d)":"#b3261e",fontWeight:700}}>Netto: {fmt(m.net)}</span></div>
-        <div style={{display:"flex",justifyContent:"space-between",fontSize:11.5,marginTop:4,paddingTop:4,borderTop:"1px solid var(--line)"}}>
-          <span style={{color:"#3b6fd6"}}>📅 Plan: {fmt(m.planRev)} ({m.planCount})</span>
-          <span style={{color:"var(--green-d)"}}>✅ Zrealizowane: {fmt(m.doneRev)} ({m.doneCount})</span>
-        </div>
-        {m.setCount>0 && <div style={{fontSize:11,color:"#9a6b00",marginTop:3}}>🔗 Zestawy: {m.setCount} · {fmt(m.setRev)}</div>}
-        {m.bestRev>0 && <div style={{fontSize:11,color:"#9a6b00",marginTop:3}}>🏆 Najlepszy: {m.bestName} ({fmt(m.bestRev)})</div>}
-      </div>))}
+      {periodSummary.map((m,i)=>{
+        const targetColor = m.targetPct>=100 ? "var(--green-d)" : m.targetPct>=75 ? "#e0a800" : "#9a6b00";
+        const srcIcon = m.targetSource==="individual" ? "🎯" : m.targetSource==="default_year" ? "🌐" : "";
+        const srcLabel = m.targetSource==="individual" ? "indywidualny" : m.targetSource==="default_year" ? "domyślny rocz." : "";
+        return (<div key={i} className="card" style={{marginBottom:8,cursor:"pointer"}} onClick={()=>goCalendar&&goCalendar(m.ym.y,m.ym.m)}>
+          <div style={{display:"flex",justifyContent:"space-between",fontWeight:700,color:"var(--green-d)"}}><span>{m.label} <span style={{fontSize:11,fontWeight:400,color:"var(--muted)"}}>→ kalendarz</span></span><span className="muted" style={{fontWeight:400}}>{m.count} zlec.{m.setCount?` · 🔗 ${m.setCount}`:""}</span></div>
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:12,marginTop:3}}><span className="muted">Przychód: {fmt(m.revenue)}</span><span style={{color:m.net>=0?"var(--green-d)":"#b3261e",fontWeight:700}}>Netto: {fmt(m.net)}</span></div>
+          {/* 🎯 PLAN ZAROBKOWY dla tego okresu */}
+          {m.target>0 ? (
+            <div style={{marginTop:5,paddingTop:5,borderTop:"1px solid var(--line)"}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontSize:11.5}}>
+                <span style={{color:targetColor,fontWeight:700}}>🎯 Plan: <b>{fmt(m.target)}</b> · {m.targetPct}% zrealizowano</span>
+                <span style={{fontSize:9,background:m.targetSource==="individual"?"#d1e7d7":"#e6edf3",color:m.targetSource==="individual"?"var(--green-d)":"#3a5a7a",padding:"1px 6px",borderRadius:8,fontWeight:700,letterSpacing:.3}}>{srcIcon} {srcLabel}</span>
+              </div>
+              <div style={{height:6,borderRadius:3,background:"#e3ede4",overflow:"hidden",marginTop:3}}>
+                <div style={{width:Math.min(100,m.targetPct)+"%",height:"100%",background:targetColor}}/>
+              </div>
+            </div>
+          ) : (
+            <div style={{fontSize:11,color:"var(--muted)",marginTop:5,paddingTop:5,borderTop:"1px solid var(--line)",fontStyle:"italic"}}>
+              🎯 Brak planu zarobkowego dla tego okresu (ustaw w Ustawienia → Plan zarobkowy)
+            </div>
+          )}
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:11.5,marginTop:4,paddingTop:4,borderTop:"1px solid var(--line)"}}>
+            <span style={{color:"#3b6fd6"}}>📅 Rezerwacje: {fmt(m.planRev)} ({m.planCount})</span>
+            <span style={{color:"var(--green-d)"}}>✅ Zrealizowane: {fmt(m.doneRev)} ({m.doneCount})</span>
+          </div>
+          {m.setCount>0 && <div style={{fontSize:11,color:"#9a6b00",marginTop:3}}>🔗 Zestawy: {m.setCount} · {fmt(m.setRev)}</div>}
+          {m.bestRev>0 && <div style={{fontSize:11,color:"#9a6b00",marginTop:3}}>🏆 Najlepszy: {m.bestName} ({fmt(m.bestRev)})</div>}
+        </div>);
+      })}
       <div className="muted" style={{fontSize:11,marginTop:10}}>Koszty edytujesz w Ustawienia → Koszty stałe. Koszt zakupu sprzętu edytujesz przy każdej pozycji w Ustawienia → Sprzęt.</div>
       <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"18px 0 8px"}}>Polecenia i promocje</h3>
       <div className="grid row2" style={{marginBottom:10}}>
