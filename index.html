@@ -3167,6 +3167,28 @@ function Ustawienia({settings,setSettings,equipment,setEquipment,packages,setPac
   const [planYear, setPlanYear] = React.useState(new Date().getFullYear());
   const [planMonth, setPlanMonth] = React.useState(new Date().getMonth());
   const [planQuarter, setPlanQuarter] = React.useState(Math.floor(new Date().getMonth()/3)+1);
+  // Plan domyślny (globalny) per rok — hook na najwyższym poziomie komponentu
+  const [defYear, setDefYear] = React.useState(new Date().getFullYear());
+  const saveDefault = async (type, amount) => {
+    const yearStr = String(defYear);
+    const existing = (revenuePlans||[]).find(p=>p.period_type===type && p.period_key===yearStr);
+    const typeLabel = type==="month_default"?"miesięczny":"kwartalny";
+    try{
+      if(existing && amount>0){
+        await sbUpdate("gs_revenue_plans","id",existing.id,{target_revenue:amount});
+        setRevenuePlans(p=>p.map(x=>x.id===existing.id?{...x,target_revenue:amount}:x));
+        flash(`✅ Zaktualizowano domyślny plan ${typeLabel} dla ${yearStr}: ${fmt(amount)}`);
+      } else if(existing && amount<=0){
+        await sbDelete("gs_revenue_plans",existing.id);
+        setRevenuePlans(p=>p.filter(x=>x.id!==existing.id));
+        flash(`🗑 Usunięto domyślny plan ${typeLabel} dla ${yearStr}`);
+      } else if(!existing && amount>0){
+        const ins = await sbInsert("gs_revenue_plans",{period_type:type, period_key:yearStr, target_revenue:amount, note:`domyślny ${typeLabel} dla ${yearStr}`});
+        setRevenuePlans(p=>[...p,ins[0]]);
+        flash(`✅ Dodano domyślny plan ${typeLabel} dla ${yearStr}: ${fmt(amount)}`);
+      }
+    }catch(ex){ setErr(String(ex.message||ex)); }
+  };
   const planKey = planType==="year" ? String(planYear) : planType==="quarter" ? `${planYear}-Q${planQuarter}` : `${planYear}-${planMonth}`;
   const planLabel = (type,key) => { if(type==="year") return key; if(type==="quarter"){const [y,q]=key.split("-Q"); return `${q} kw. ${y}`;} const [y,m]=key.split("-").map(Number); return `${MONTHS[m]} ${y}`; };
   const addPlan = async (target, note) => {
@@ -3361,29 +3383,9 @@ function Ustawienia({settings,setSettings,equipment,setEquipment,packages,setPac
 
       {/* === PLAN DOMYŚLNY — per ROK (żeby 2026 mogło być inne niż 2027) === */}
       {(()=>{
-        const [defYear, setDefYear] = React.useState(new Date().getFullYear());
         const yearStr = String(defYear);
         const curMonthDef = (revenuePlans||[]).find(p=>p.period_type==="month_default" && p.period_key===yearStr);
         const curQuarterDef = (revenuePlans||[]).find(p=>p.period_type==="quarter_default" && p.period_key===yearStr);
-        const saveDefault = async (type, amount) => {
-          const existing = (revenuePlans||[]).find(p=>p.period_type===type && p.period_key===yearStr);
-          const typeLabel = type==="month_default"?"miesięczny":"kwartalny";
-          try{
-            if(existing && amount>0){
-              await sbUpdate("gs_revenue_plans","id",existing.id,{target_revenue:amount});
-              setRevenuePlans(p=>p.map(x=>x.id===existing.id?{...x,target_revenue:amount}:x));
-              flash(`✅ Zaktualizowano domyślny plan ${typeLabel} dla ${yearStr}: ${fmt(amount)}`);
-            } else if(existing && amount<=0){
-              await sbDelete("gs_revenue_plans",existing.id);
-              setRevenuePlans(p=>p.filter(x=>x.id!==existing.id));
-              flash(`🗑 Usunięto domyślny plan ${typeLabel} dla ${yearStr}`);
-            } else if(!existing && amount>0){
-              const ins = await sbInsert("gs_revenue_plans",{period_type:type, period_key:yearStr, target_revenue:amount, note:`domyślny ${typeLabel} dla ${yearStr}`});
-              setRevenuePlans(p=>[...p,ins[0]]);
-              flash(`✅ Dodano domyślny plan ${typeLabel} dla ${yearStr}: ${fmt(amount)}`);
-            }
-          }catch(ex){ setErr(String(ex.message||ex)); }
-        };
         return (
           <div className="card" style={{marginBottom:12,background:"#eef5ff",border:"1px solid #4a7fb8"}}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4,gap:8,flexWrap:"wrap"}}>
