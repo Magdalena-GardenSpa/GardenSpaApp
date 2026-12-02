@@ -2991,37 +2991,48 @@ function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,c
       })()}
 
       {/* 🎯 PLAN vs REALIZACJA dla wybranego okresu
-          Priorytet: indywidualny plan dla tego okresu > plan globalny z ustawień */}
+          Priorytet: (1) indywidualny plan dla dokładnie tego okresu
+                     (2) domyślny per-rok dla miesięcy/kwartałów tego roku
+                     (3) brak                                          */}
       {(()=>{
         const indivPlan = (revenuePlans||[]).find(p=>p.period_type===period && p.period_key===activeKey);
-        const globalKey = period==="year" ? "plan_yearly_default" : period==="quarter" ? "plan_quarterly_default" : "plan_monthly_default";
-        const globalAmt = +(settings[globalKey]||0);
-        const source = indivPlan ? "individual" : (globalAmt>0 ? "global" : "none");
+        // Rok wybranego okresu: "2026-10" → "2026", "2026-Q3" → "2026", "2026" → "2026"
+        const activeYear = period==="year" ? activeKey : String(activeKey).split("-")[0];
+        // Dla roku nie ma "domyślnego per rok" — rok sam w sobie już jest per-rok,
+        // trzeba wtedy dodać indywidualny plan dla konkretnego roku.
+        const defaultType = period==="month" ? "month_default" : period==="quarter" ? "quarter_default" : null;
+        const perYearDefault = defaultType ? (revenuePlans||[]).find(p=>p.period_type===defaultType && p.period_key===activeYear) : null;
+        const source = indivPlan ? "individual" : (perYearDefault ? "default_year" : "none");
 
         if(source==="none") return (
           <div className="card" style={{marginBottom:16,padding:12,background:"#fcfbf5",border:"1px dashed #d4c89f"}}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
               <div>
                 <div style={{fontSize:12,fontWeight:700,color:"#9a6b00"}}>🎯 Plan zarobkowy na {periodLabelActive}</div>
-                <div style={{fontSize:11,color:"var(--muted)",marginTop:2}}>Brak planu — dodaj globalny lub indywidualny w Ustawienia → Plan zarobkowy</div>
+                <div style={{fontSize:11,color:"var(--muted)",marginTop:2}}>
+                  Brak planu — dodaj w Ustawienia → Plan zarobkowy
+                  {period!=="year" && <> (domyślny dla roku <b>{activeYear}</b> lub indywidualny dla <b>{periodLabelActive}</b>)</>}
+                  {period==="year" && <> (indywidualny plan dla <b>{periodLabelActive}</b>)</>}
+                </div>
               </div>
               <span style={{fontSize:11,color:"#9a6b00"}}>— zł</span>
             </div>
           </div>
         );
 
-        const target = indivPlan ? (+indivPlan.target_revenue||0) : globalAmt;
+        const target = indivPlan ? (+indivPlan.target_revenue||0) : (+perYearDefault.target_revenue||0);
         const realized = thisMonthRevenue;
         const pct = target>0 ? Math.round((realized/target)*100) : 0;
         const remaining = Math.max(0, target - realized);
         const color = pct >= 100 ? "var(--green-d)" : pct >= 75 ? "#e0a800" : "#9a6b00";
-        const srcLabel = source==="individual" ? "indywidualny" : "domyślny globalny";
+        const srcLabel = source==="individual" ? "indywidualny" : `domyślny dla ${activeYear}`;
         const srcIcon = source==="individual" ? "🎯" : "🌐";
+        const srcTitle = source==="individual" ? "Plan ustawiony indywidualnie dla tego okresu" : `Plan pobrany z domyślnej kwoty dla roku ${activeYear} (Ustawienia → Plan zarobkowy)`;
         return (
           <div className="card" style={{marginBottom:16,padding:14,background:"#f0f7f1",border:"1px solid var(--green)"}}>
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8,gap:8,flexWrap:"wrap"}}>
               <div style={{fontSize:12,fontWeight:700,color:"var(--green-d)",textTransform:"uppercase",letterSpacing:.4}}>🎯 Plan zarobkowy · {periodLabelActive}</div>
-              <span style={{fontSize:10,background:source==="individual"?"#d1e7d7":"#e6edf3",color:source==="individual"?"var(--green-d)":"#3a5a7a",padding:"2px 8px",borderRadius:10,fontWeight:700,letterSpacing:.3}} title={source==="individual"?"Plan ustawiony indywidualnie dla tego okresu":"Plan pobrany z domyślnej kwoty globalnej w Ustawieniach"}>{srcIcon} {srcLabel}</span>
+              <span style={{fontSize:10,background:source==="individual"?"#d1e7d7":"#e6edf3",color:source==="individual"?"var(--green-d)":"#3a5a7a",padding:"2px 8px",borderRadius:10,fontWeight:700,letterSpacing:.3,whiteSpace:"nowrap"}} title={srcTitle}>{srcIcon} {srcLabel}</span>
             </div>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:5}}>
               <span style={{fontSize:13}}>Zrealizowano</span>
@@ -3035,7 +3046,7 @@ function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,c
               {remaining>0 ? <span style={{color:"var(--muted)"}}>pozostało: <b>{fmt(remaining)}</b></span> : <span style={{color:"var(--green-d)",fontWeight:600}}>✅ Plan osiągnięty! (+{fmt(realized-target)})</span>}
             </div>
             {indivPlan && indivPlan.note && <div className="muted" style={{fontSize:11,marginTop:6,fontStyle:"italic"}}>💬 {indivPlan.note}</div>}
-            {source==="global" && <div className="muted" style={{fontSize:11,marginTop:6}}>💡 Chcesz inną kwotę dla tego konkretnego okresu? Wejdź w Ustawienia → Plan zarobkowy i dodaj indywidualny plan dla <b>{periodLabelActive}</b>.</div>}
+            {source==="default_year" && <div className="muted" style={{fontSize:11,marginTop:6}}>💡 Chcesz inną kwotę dla <b>{periodLabelActive}</b>? Dodaj indywidualny plan w Ustawienia → Plan zarobkowy.</div>}
           </div>
         );
       })()}
@@ -3180,9 +3191,13 @@ function Ustawienia({settings,setSettings,equipment,setEquipment,packages,setPac
     ["equipment","🛁","Sprzęt",`${equipment.length} pozycji`,"base"],
     ["costs","💰","Koszty stałe",`${costs.length} pozycji`,"base"],
     ["revenue_plans","🎯","Plan zarobkowy",(()=>{
-      const hasGlobal = (+settings.plan_monthly_default||0)>0 || (+settings.plan_quarterly_default||0)>0 || (+settings.plan_yearly_default||0)>0;
-      const n = (revenuePlans||[]).length;
-      return `${hasGlobal?"🌐 globalny · ":""}${n} ${n===1?"indywidualny":"indywidualnych"}`;
+      const defaults = (revenuePlans||[]).filter(p=>p.period_type==="month_default" || p.period_type==="quarter_default");
+      const individuals = (revenuePlans||[]).filter(p=>p.period_type==="month" || p.period_type==="quarter" || p.period_type==="year");
+      const yearsWithDef = new Set(defaults.map(p=>p.period_key)).size;
+      const parts = [];
+      if(yearsWithDef>0) parts.push(`🌐 ${yearsWithDef} ${yearsWithDef===1?"rok":"lata/lat"} z planem domyślnym`);
+      if(individuals.length>0) parts.push(`🎯 ${individuals.length} ${individuals.length===1?"indywidualny":"indywidualnych"}`);
+      return parts.length ? parts.join(" · ") : "brak planów";
     })(),"base"],
     ["transport","🚐","Transport","km w cenie i stawka","base"],
     ["payments","💳","Płatności","zadatek, BLIK","base"],
@@ -3344,28 +3359,61 @@ function Ustawienia({settings,setSettings,equipment,setEquipment,packages,setPac
       {mod==="revenue_plans" && (<>
       <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"0 0 8px"}}>🎯 Plan zarobkowy</h3>
 
-      {/* === PLAN GLOBALNY (domyślny dla każdego okresu) === */}
-      <div className="card" style={{marginBottom:12,background:"#eef5ff",border:"1px solid #4a7fb8"}}>
-        <div style={{fontSize:12,fontWeight:700,color:"#2b5c8f",marginBottom:4}}>🌐 Plan domyślny (globalny)</div>
-        <div className="muted" style={{fontSize:11,marginBottom:10}}>Kwota stosowana automatycznie do <b>każdego</b> okresu danego typu, gdy nie ma ustawionego planu indywidualnego. Indywidualny plan dla konkretnego miesiąca/kwartału/roku <b>nadpisuje</b> globalny.</div>
-        <div className="row3">
-          <div>
-            <label style={{fontSize:11,color:"var(--muted)"}}>Miesięcznie (zł)</label>
-            <input type="number" defaultValue={settings.plan_monthly_default||""} key={"gm-"+(settings.plan_monthly_default||0)} onBlur={e=>saveSettings({plan_monthly_default:+e.target.value||0})} placeholder="np. 15000"/>
+      {/* === PLAN DOMYŚLNY — per ROK (żeby 2026 mogło być inne niż 2027) === */}
+      {(()=>{
+        const [defYear, setDefYear] = React.useState(new Date().getFullYear());
+        const yearStr = String(defYear);
+        const curMonthDef = (revenuePlans||[]).find(p=>p.period_type==="month_default" && p.period_key===yearStr);
+        const curQuarterDef = (revenuePlans||[]).find(p=>p.period_type==="quarter_default" && p.period_key===yearStr);
+        const saveDefault = async (type, amount) => {
+          const existing = (revenuePlans||[]).find(p=>p.period_type===type && p.period_key===yearStr);
+          const typeLabel = type==="month_default"?"miesięczny":"kwartalny";
+          try{
+            if(existing && amount>0){
+              await sbUpdate("gs_revenue_plans","id",existing.id,{target_revenue:amount});
+              setRevenuePlans(p=>p.map(x=>x.id===existing.id?{...x,target_revenue:amount}:x));
+              flash(`✅ Zaktualizowano domyślny plan ${typeLabel} dla ${yearStr}: ${fmt(amount)}`);
+            } else if(existing && amount<=0){
+              await sbDelete("gs_revenue_plans",existing.id);
+              setRevenuePlans(p=>p.filter(x=>x.id!==existing.id));
+              flash(`🗑 Usunięto domyślny plan ${typeLabel} dla ${yearStr}`);
+            } else if(!existing && amount>0){
+              const ins = await sbInsert("gs_revenue_plans",{period_type:type, period_key:yearStr, target_revenue:amount, note:`domyślny ${typeLabel} dla ${yearStr}`});
+              setRevenuePlans(p=>[...p,ins[0]]);
+              flash(`✅ Dodano domyślny plan ${typeLabel} dla ${yearStr}: ${fmt(amount)}`);
+            }
+          }catch(ex){ setErr(String(ex.message||ex)); }
+        };
+        return (
+          <div className="card" style={{marginBottom:12,background:"#eef5ff",border:"1px solid #4a7fb8"}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4,gap:8,flexWrap:"wrap"}}>
+              <div style={{fontSize:12,fontWeight:700,color:"#2b5c8f"}}>🌐 Plan domyślny (globalny) — per ROK</div>
+              <div style={{display:"flex",alignItems:"center",gap:6}}>
+                <label style={{fontSize:11,color:"var(--muted)"}}>Rok:</label>
+                <select value={defYear} onChange={e=>setDefYear(+e.target.value)} style={{padding:"4px 10px",borderRadius:7,border:"1px solid #4a7fb8",background:"#fff",fontWeight:700,color:"#2b5c8f"}}>
+                  {[-1,0,1,2,3,4].map(off=>{const y=new Date().getFullYear()+off; return <option key={y} value={y}>{y}</option>;})}
+                </select>
+              </div>
+            </div>
+            <div className="muted" style={{fontSize:11,marginBottom:10}}>Kwota stosowana automatycznie do <b>każdego</b> miesiąca/kwartału wybranego roku, gdy nie ma ustawionego planu indywidualnego. Indywidualny plan dla konkretnego miesiąca/kwartału <b>nadpisuje</b> domyślny.</div>
+            <div className="row2">
+              <div>
+                <label style={{fontSize:11,color:"var(--muted)"}}>Miesięcznie w {yearStr} (zł)</label>
+                <input type="number" defaultValue={curMonthDef?.target_revenue||""} key={"md-"+yearStr+"-"+(curMonthDef?.target_revenue||0)} onBlur={e=>saveDefault("month_default", +e.target.value||0)} placeholder="np. 5000"/>
+              </div>
+              <div>
+                <label style={{fontSize:11,color:"var(--muted)"}}>Kwartalnie w {yearStr} (zł)</label>
+                <input type="number" defaultValue={curQuarterDef?.target_revenue||""} key={"qd-"+yearStr+"-"+(curQuarterDef?.target_revenue||0)} onBlur={e=>saveDefault("quarter_default", +e.target.value||0)} placeholder="np. 15000"/>
+              </div>
+            </div>
+            <div className="muted" style={{fontSize:11,marginTop:8}}>
+              💡 Przykład: Rok 2026, miesięcznie = 5 000 zł → raport pokaże ten plan dla <b>każdego</b> miesiąca 2026. Grudzień ma być wyższy (np. 8 000 zł)? Dodaj poniżej indywidualny plan dla Grudnia 2026 — nadpisze domyślny. Dla 2027 wybierz rok w selektorze i wpisz inne kwoty.<br/>
+              ℹ️ <b>Rok (plan roczny)</b> ustaw poniżej jako „indywidualny" dla konkretnego roku — bo rok z natury już jest per-rok.<br/>
+              ℹ️ Wpisz <b>0</b> (lub puste), żeby usunąć domyślny.
+            </div>
           </div>
-          <div>
-            <label style={{fontSize:11,color:"var(--muted)"}}>Kwartalnie (zł)</label>
-            <input type="number" defaultValue={settings.plan_quarterly_default||""} key={"gq-"+(settings.plan_quarterly_default||0)} onBlur={e=>saveSettings({plan_quarterly_default:+e.target.value||0})} placeholder="np. 45000"/>
-          </div>
-          <div>
-            <label style={{fontSize:11,color:"var(--muted)"}}>Rocznie (zł)</label>
-            <input type="number" defaultValue={settings.plan_yearly_default||""} key={"gy-"+(settings.plan_yearly_default||0)} onBlur={e=>saveSettings({plan_yearly_default:+e.target.value||0})} placeholder="np. 180000"/>
-          </div>
-        </div>
-        <div className="muted" style={{fontSize:11,marginTop:8}}>
-          💡 Przykład: wpisz miesięcznie 15 000 zł — raport pokaże ten plan dla <b>każdego</b> miesiąca. Jeśli grudzień ma być wyższy (np. 25 000 zł) — dodaj poniżej indywidualny plan dla grudnia i tylko on się pokaże.
-        </div>
-      </div>
+        );
+      })()}
 
       <div className="card" style={{marginBottom:12,background:"#f0f7f1",border:"1px solid var(--green)"}}>
         <div style={{fontSize:12,fontWeight:700,color:"var(--green-d)",marginBottom:8}}>➕ Dodaj / zaktualizuj plan indywidualny (nadpisuje globalny)</div>
@@ -3408,14 +3456,14 @@ function Ustawienia({settings,setSettings,equipment,setEquipment,packages,setPac
         })()}
       </div>
 
-      <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"14px 0 8px"}}>Istniejące plany</h3>
-      {(revenuePlans||[]).length===0 && <div className="empty">Brak zapisanych planów. Dodaj pierwszy powyżej.</div>}
-      {/* Grupujemy po typie (miesiące → kwartały → lata), w każdej grupie CHRONOLOGICZNIE malejąco (najmłodszy na górze) */}
+      <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"14px 0 8px"}}>Istniejące plany indywidualne</h3>
+      {/* Tylko plany indywidualne (bez domyślnych per-rok — tamte są zarządzane w niebieskiej karcie wyżej) */}
       {(()=>{
-        const order = {month:0, quarter:1, year:2};
+        const individualOnly = (revenuePlans||[]).filter(p=>p.period_type==="month" || p.period_type==="quarter" || p.period_type==="year");
+        if(individualOnly.length===0) return <div className="empty">Brak zapisanych planów indywidualnych. Dodaj pierwszy powyżej.</div>;
         const groupTitle = {month:"📅 Miesiące", quarter:"📅 Kwartały", year:"📅 Lata"};
         const byType = {month:[], quarter:[], year:[]};
-        (revenuePlans||[]).forEach(p=>{ (byType[p.period_type]||byType.month).push(p); });
+        individualOnly.forEach(p=>{ (byType[p.period_type]||byType.month).push(p); });
         return ["month","quarter","year"].filter(t=>byType[t].length>0).map(t=>(
           <div key={t} style={{marginBottom:12}}>
             <div style={{fontSize:11,color:"var(--muted)",textTransform:"uppercase",letterSpacing:.4,margin:"6px 0 6px",fontWeight:700}}>{groupTitle[t]} ({byType[t].length})</div>
@@ -3434,6 +3482,30 @@ function Ustawienia({settings,setSettings,equipment,setEquipment,packages,setPac
             ))}
           </div>
         ));
+      })()}
+
+      {/* Podsumowanie planów domyślnych per rok */}
+      {(()=>{
+        const defaults = (revenuePlans||[]).filter(p=>p.period_type==="month_default" || p.period_type==="quarter_default");
+        if(defaults.length===0) return null;
+        // Grupuj po roku
+        const byYear = {};
+        defaults.forEach(p=>{ (byYear[p.period_key]=byYear[p.period_key]||{}); byYear[p.period_key][p.period_type]=p; });
+        const years = Object.keys(byYear).sort((a,b)=>+b-+a); // najmłodszy rok na górze
+        return (
+          <>
+            <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"18px 0 8px"}}>🌐 Zapisane plany domyślne (per rok)</h3>
+            {years.map(y=>(
+              <div key={y} className="card" style={{marginBottom:8,padding:"10px 12px",background:"#f5f8fc",border:"1px solid #c5d4e4"}}>
+                <div style={{fontWeight:700,color:"#2b5c8f",marginBottom:4}}>📅 Rok {y}</div>
+                <div style={{display:"flex",gap:16,flexWrap:"wrap",fontSize:12}}>
+                  {byYear[y]["month_default"] && <span>Miesięcznie: <b>{fmt(+byYear[y]["month_default"].target_revenue||0)}</b></span>}
+                  {byYear[y]["quarter_default"] && <span>Kwartalnie: <b>{fmt(+byYear[y]["quarter_default"].target_revenue||0)}</b></span>}
+                </div>
+              </div>
+            ))}
+          </>
+        );
       })()}
       <div className="muted" style={{fontSize:11,marginTop:10}}>ℹ️ Plan pojawi się w Raporcie — pasek postępu pokaże % realizacji dla wybranego okresu.</div>
       </>)}
