@@ -135,6 +135,15 @@ async function sbDelete(table, idVal){
 
 const fmt = n => (Number(n)||0).toLocaleString("pl-PL",{maximumFractionDigits:0}) + " zł";
 const MONTHS = ['Styczeń','Luty','Marzec','Kwiecień','Maj','Czerwiec','Lipiec','Sierpień','Wrzesień','Październik','Listopad','Grudzień'];
+// Zamienia klucz okresu (month: "YYYY-M" 0-idx; quarter: "YYYY-QN"; year: "YYYY") na Date
+// do sortowania chronologicznego. Bez tego sort stringowy daje: "2026-10" < "2026-2" (błąd).
+function periodKeyToDate(type, key){
+  try{
+    if(type==="year") return new Date(+key, 0, 1);
+    if(type==="quarter"){ const [y,q]=String(key).split("-Q"); return new Date(+y, (+q-1)*3, 1); }
+    const [y,m]=String(key).split("-").map(Number); return new Date(y, m, 1);
+  }catch(e){ return new Date(0); }
+}
 const WEEKDAYS = ['Pn','Wt','Śr','Cz','Pt','So','Nd'];
 const COLOR_SWATCHES = ['#153826','#3a6350','#c9a227','#8a5a3b','#5b4b8a','#2f6f8f','#a13d3d'];
 const LOGO = "https://ugc.production.linktr.ee/dce7fc8e-f896-412b-b1b8-4a47ce1d35e5_1000001073.jpeg";
@@ -299,13 +308,19 @@ function computeCalc(f, equipment, settings, packages, clients, vouchers){
   const discountAmt = applyDiscount ? (discountType==='amount' ? Math.min(discountValue, rentalBase+extraRental) : Math.round((rentalBase+extraRental) * discountValue / 100)) : 0;
   const discountPct = discountType==='percent' ? discountValue : 0;
   const rentalAfterReferral = rentalBase + extraRental - discountAmt;
+  // Rabat promocyjny (np. świąteczny, lojalnościowy) — liczony od (wynajem + transport + dodatki) PO rabacie polecenia
+  const promoDiscPct = +(f.promo_discount_pct||0);
+  const promoDiscReason = f.promo_discount_reason || '';
+  const subtotalBeforePromo = rentalAfterReferral + transport + addonsSum + customSum;
+  const promoDiscAmt = promoDiscPct > 0 ? Math.round(subtotalBeforePromo * promoDiscPct / 100) : 0;
+  const subtotalAfterPromo = subtotalBeforePromo - promoDiscAmt;
   const voucher = (vouchers||[]).find(v=>v.code === String(f.voucher_code||'').trim().toUpperCase());
   const voucherUsable = isVoucherUsable(voucher);
-  const preVoucherTotal = rentalAfterReferral + transport + addonsSum + customSum + deposit;
-  const voucherAmt = voucherUsable ? Math.min(+voucher.value||0, rentalAfterReferral+transport+addonsSum+customSum) : 0;
+  const preVoucherTotal = subtotalAfterPromo + deposit;
+  const voucherAmt = voucherUsable ? Math.min(+voucher.value||0, subtotalAfterPromo) : 0;
   const total = preVoucherTotal - voucherAmt;
   const offerCost = +f.offer_cost||0;
-  return { rental: rentalAfterReferral, extraEquip, equipCount, discountAmt, discountPct, discountType, discExpired, applyDiscount, clientDiscValue, transport, addonsSum, customSum, deposit, zadatek: zad, total, billKm, kmTotal, voucher, voucherUsable, voucherAmt, offerCost, eq };
+  return { rental: rentalAfterReferral, extraEquip, equipCount, discountAmt, discountPct, discountType, discExpired, applyDiscount, clientDiscValue, promoDiscPct, promoDiscReason, promoDiscAmt, subtotalBeforePromo, transport, addonsSum, customSum, deposit, zadatek: zad, total, billKm, kmTotal, voucher, voucherUsable, voucherAmt, offerCost, eq };
 }
 
 function computeExpiry(settings){
@@ -432,6 +447,7 @@ function offerMsg(o, name, settings, equipment, packages, tiers, clients, vouche
     `• Wynajem: ${fmt(calc.rental - calc.discountAmt - calc.voucherAmt)}`,
     calc.transport>0 ? `• Transport (dojazd i odbiór): ${fmt(calc.transport)}` : `• Transport: w cenie`,
     (calc.addonsSum + calc.customSum)>0 ? `• Dodatki: ${fmt(calc.addonsSum + calc.customSum)}` : null,
+    calc.promoDiscAmt>0 ? `• 🎁 Rabat ${calc.promoDiscReason?`(${calc.promoDiscReason}) `:''}${calc.promoDiscPct}%: −${fmt(calc.promoDiscAmt)}` : null,
   ].filter(Boolean).join('\n');
   const woodPkg = (packages||[]).filter(p=>/drewn/i.test(p.name||'') && +p.price>0)
     .sort((a,b)=>{ const t=(eq.type||'').toLowerCase(); const am=new RegExp(t,'i').test(a.name||'')?0:1, bm=new RegExp(t,'i').test(b.name||'')?0:1; return am-bm; })[0];
@@ -454,7 +470,7 @@ function App(){
   const [msg,setMsg]=useState(null);
   const [loading,setLoading]=useState(true);
 
-  const [settings,setSettings]=useState({free_km:60,km_rate:2,zadatek:200,referral_pct:15,offer_valid_mode:'hours',offer_valid_value:48,offer_valid_date:'',blik_phone:'',company_name:'GardenSpa'});
+  const [settings,setSettings]=useState({free_km:60,km_rate:2,zadatek:200,referral_pct:15,offer_valid_mode:'hours',offer_valid_value:48,offer_valid_date:'',blik_phone:'',company_name:'GardenSpa',plan_monthly_default:0,plan_quarterly_default:0,plan_yearly_default:0});
   const [equipment,setEquipment]=useState([]);
   const [packages,setPackages]=useState([]);
   const [tiers,setTiers]=useState([]);
@@ -848,8 +864,18 @@ function Klienci({clients,setClients,offers,equipment,settings,packages,tiers,vo
   const [selPhone,setSelPhone]=useState(null);
   const [checked,setChecked]=useState({});
   const [broadcast,setBroadcast]=useState(null);
+  const q = search.trim().toLowerCase();
   const digits = search.replace(/\D/g,"");
-  const filtered = clients.filter(c=>!digits || c.phone.replace(/\D/g,"").includes(digits));
+  const filtered = clients.filter(c=>{
+    if(!q) return true;
+    // dopasowanie po telefonie (cyfry) - działa nawet gdy wpiszesz z myślnikami/spacjami
+    if(digits && c.phone && c.phone.replace(/\D/g,"").includes(digits)) return true;
+    // dopasowanie tekstowe (imię, nazwisko, nazwa firmy, miejscowość, NIP)
+    if(c.name && c.name.toLowerCase().includes(q)) return true;
+    if(c.city && c.city.toLowerCase().includes(q)) return true;
+    if(c.nip && c.nip.toLowerCase().includes(q)) return true;
+    return false;
+  });
   const showAddNew = digits.length>=6 && !clients.some(c=>c.phone.replace(/\D/g,"")===digits);
   const sel = clients.find(c=>c.phone===selPhone);
 
@@ -947,8 +973,9 @@ function Klienci({clients,setClients,offers,equipment,settings,packages,tiers,vo
               <div style={{flex:1,minWidth:0}}>
                 <b>{eq?eq.name:"—"}{calc.extraEquip.length>0?` + ${calc.extraEquip.map(e=>e.name).join(" + ")}`:""}</b>
                 <div className="muted" style={{fontSize:12}}>{dateRangeLabel(o)}</div>
-                {(o.voucher_code || o.internal_note || o.invoice_required) && <div style={{display:"flex",gap:4,marginTop:4,flexWrap:"wrap"}}>
+                {(o.voucher_code || o.internal_note || o.invoice_required || +o.promo_discount_pct>0) && <div style={{display:"flex",gap:4,marginTop:4,flexWrap:"wrap"}}>
                   {o.voucher_code && <span style={{fontSize:10,fontWeight:600,color:"#9a6b00",background:"#fff4d4",padding:"1px 6px",borderRadius:8,border:"1px solid var(--gold)"}}>🎁 {o.voucher_code}</span>}
+                  {+o.promo_discount_pct>0 && <span style={{fontSize:10,fontWeight:600,color:"#2d5a3d",background:"#e8f0e9",padding:"1px 6px",borderRadius:8,border:"1px solid var(--green)"}}>🎁 Rabat {o.promo_discount_pct}%{o.promo_discount_reason?` · ${o.promo_discount_reason}`:""}</span>}
                   {o.invoice_required && <span style={{fontSize:10,fontWeight:600,color:"#9a6b00",background:"#fdf0d9",padding:"1px 6px",borderRadius:8}}>📄 Wymaga faktury</span>}
                   {o.internal_note && <span title={o.internal_note} style={{fontSize:10,fontWeight:600,color:"#6b4b00",background:"#fffbea",padding:"1px 6px",borderRadius:8,border:"1px solid #e5c88a"}}>📝</span>}
                 </div>}
@@ -974,6 +1001,7 @@ function Klienci({clients,setClients,offers,equipment,settings,packages,tiers,vo
               <div className="muted" style={{fontSize:12}}>{dateRangeLabel(o)}</div>
               <div style={{display:"flex",gap:4,marginTop:4,flexWrap:"wrap"}}>
                 {o.voucher_code && <span style={{fontSize:10,fontWeight:600,color:"#9a6b00",background:"#fff4d4",padding:"1px 6px",borderRadius:8,border:"1px solid var(--gold)"}}>🎁 {o.voucher_code}</span>}
+                {+o.promo_discount_pct>0 && <span style={{fontSize:10,fontWeight:600,color:"#2d5a3d",background:"#e8f0e9",padding:"1px 6px",borderRadius:8,border:"1px solid var(--green)"}}>🎁 Rabat {o.promo_discount_pct}%{o.promo_discount_reason?` · ${o.promo_discount_reason}`:""}</span>}
                 {o.fully_paid && o.status!=="done" && <span style={{fontSize:10,fontWeight:600,color:"var(--green-d)",background:"#d1f0d3",padding:"1px 6px",borderRadius:8,border:"1px solid var(--green)"}}>✅ Opłacona w całości</span>}
                 {o.zadatek_paid && !o.fully_paid && o.status!=="done" && <span style={{fontSize:10,fontWeight:600,color:"var(--green-d)",background:"#e8f0e9",padding:"1px 6px",borderRadius:8}}>💰 Zadatek OK</span>}
                 {o.invoice_required && (o.invoice_issued
@@ -990,8 +1018,8 @@ function Klienci({clients,setClients,offers,equipment,settings,packages,tiers,vo
 
   return (
     <div>
-      <div className="topbar"><div><h1>Klienci</h1><p>Szukaj po numerze telefonu</p></div></div>
-      <div className="field"><input placeholder="wpisz numer telefonu" value={search} onChange={e=>setSearch(e.target.value)}/></div>
+      <div className="topbar"><div><h1>Klienci</h1><p>Szukaj po telefonie, imieniu, nazwisku, nazwie firmy lub miejscowości</p></div></div>
+      <div className="field"><input placeholder="wpisz telefon, imię, nazwisko, nazwę firmy lub miejscowość" value={search} onChange={e=>setSearch(e.target.value)}/></div>
       {filtered.length>0 && !broadcast && (
         <div style={{marginBottom:10}}>
           <button className="btn ghost sm" onClick={()=>setBroadcast({text:"",step:"compose"})}>📣 Nowa wiadomość / promocja</button>
@@ -1034,7 +1062,7 @@ function Klienci({clients,setClients,offers,equipment,settings,packages,tiers,vo
         </div>);
       })}
       {showAddNew && <button className="btn primary" onClick={addClient}>+ Dodaj nowy numer {search}</button>}
-      {!filtered.length && !showAddNew && <div className="empty">Wpisz numer, aby wyszukać lub dodać klienta.</div>}
+      {!filtered.length && !showAddNew && <div className="empty">{q ? "Brak wyników. Wpisz numer telefonu (min. 6 cyfr), aby dodać nowego klienta." : "Wpisz telefon, imię, nazwisko, nazwę firmy lub miejscowość."}</div>}
       {broadcast && <BroadcastModal clients={clients} filtered={filtered} onClose={()=>{setBroadcast(null);setSelecting(false);setChecked({});}}/>}
     </div>
   );
@@ -1108,8 +1136,9 @@ function BroadcastModal({clients,filtered,onClose}){
 
 /* ================= OFERTY ================= */
 function emptyForm(settings){
-  return { phone:"", name:"", equipment_id:"", mode:"day", qty:1, km:10, addon_ids:[], extra_equip_ids:[], custom_items:[], use_tier:true, alt_options:[], internal_note:"",
+  return { phone:"", name:"", equipment_id:"", mode:"day", qty:1, km:10, addon_ids:[], extra_equip_ids:[], custom_items:[], use_tier:false, alt_options:[], internal_note:"",
     rate_override:"", transport_override:"", zadatek_override:"", deposit_override:"", voucher_code:"", offer_cost:0, set_prices:{}, invoice_required:false,
+    promo_discount_pct:0, promo_discount_reason:"",
     year:new Date().getFullYear(), month:new Date().getMonth(), day:new Date().getDate(), days:1, status:"draft" };
 }
 
@@ -1227,6 +1256,11 @@ function OfferFormModal({onClose, initial, equipment, packages, tiers, clients, 
                 {f.referral_code && <div className="muted" style={{fontSize:11.5,marginTop:4}}>
                   {referrer ? `✓ ${displayName(referrer.phone,referrer.name)} — ${settings.referral_pct}% rabatu.` : "✗ Nie znaleziono."}</div>}
               </div>
+            </div>
+            {/* 🎁 RABAT PROMOCYJNY w Szybkim wpisie */}
+            <div className="row2" style={{marginTop:8,padding:8,background:"#fdf7ea",border:"1px dashed var(--gold)",borderRadius:8}}>
+              <div className="field"><label style={{color:"#9a6b00",fontWeight:600}}>🎁 Rabat %</label><input type="number" min="0" max="100" value={f.promo_discount_pct||""} onChange={e=>set("promo_discount_pct",+e.target.value||0)} placeholder="np. 10"/></div>
+              <div className="field"><label style={{color:"#9a6b00",fontWeight:600}}>Powód rabatu</label><input value={f.promo_discount_reason||""} onChange={e=>set("promo_discount_reason",e.target.value)} placeholder="np. świąteczny"/></div>
             </div>
             {calc.clientDiscValue>0 && (
               <div className="card" style={{background:calc.discExpired?"#faf0ee":"#eef7ee",marginBottom:4}}>
@@ -1379,6 +1413,25 @@ function OfferFormModal({onClose, initial, equipment, packages, tiers, clients, 
             {referrer ? `✓ Kod należy do ${displayName(referrer.phone,referrer.name)} — otrzyma ${settings.referral_pct}% na kolejny wynajem.` : "✗ Nie znaleziono takiego kodu."}</div>}
         </div>
 
+        {/* 🎁 RABAT PROMOCYJNY — procentowy */}
+        <div className="card" style={{background:"#fdf7ea",border:"1px dashed var(--gold)",padding:12,marginBottom:10}}>
+          <div style={{fontSize:12,fontWeight:700,color:"#9a6b00",marginBottom:8,textTransform:"uppercase",letterSpacing:0.5}}>🎁 Rabat promocyjny (opcjonalnie)</div>
+          {(settings.discount_presets||[]).length>0 && (
+            <div style={{display:"flex",flexWrap:"wrap",gap:6,marginBottom:8}}>
+              <span style={{fontSize:11.5,color:"var(--muted)",alignSelf:"center"}}>Szybki wybór:</span>
+              {(settings.discount_presets||[]).map((d,i)=>(
+                <span key={i} className={"chip"+((+f.promo_discount_pct===+d.pct && f.promo_discount_reason===d.name)?" on":"")} onClick={()=>setF(p=>({...p,promo_discount_pct:+d.pct,promo_discount_reason:d.name}))}>{d.name} · {d.pct}%</span>
+              ))}
+              {(+f.promo_discount_pct>0 || f.promo_discount_reason) && <span className="chip" onClick={()=>setF(p=>({...p,promo_discount_pct:0,promo_discount_reason:""}))}>✕ wyczyść</span>}
+            </div>
+          )}
+          <div className="row2">
+            <div className="field"><label>Rabat (%)</label><input type="number" min="0" max="100" value={f.promo_discount_pct||""} onChange={e=>set("promo_discount_pct",+e.target.value||0)} placeholder="np. 10"/></div>
+            <div className="field"><label>Powód / opis</label><input value={f.promo_discount_reason||""} onChange={e=>set("promo_discount_reason",e.target.value)} placeholder="np. rabat świąteczny"/></div>
+          </div>
+          {+f.promo_discount_pct>0 && <div className="muted" style={{fontSize:11.5,marginTop:6}}>✓ Zostanie odjęte <b>{calc.promoDiscPct}%</b> = <b style={{color:"var(--green-d)"}}>−{fmt(calc.promoDiscAmt)}</b> od wynajmu + transportu + dodatków</div>}
+        </div>
+
         <div className="calc-box">
           {f.rate_override!=null && f.rate_override!=='' && <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:6,paddingBottom:6,borderBottom:"1px dashed var(--line)"}}>
             <span style={{fontSize:11.5,color:"#9a6b00"}}>⚠️ Cena wpisana ręcznie ({fmt(f.rate_override)}) — zmiany dat i dób jej nie przeliczają.</span>
@@ -1392,8 +1445,9 @@ function OfferFormModal({onClose, initial, equipment, packages, tiers, clients, 
           </div>}
           <div className="calc-line"><span>Transport<div className="muted" style={{fontSize:10.5,fontWeight:400,lineHeight:1.35}}>{(f.transport_override!=null && f.transport_override!=='') ? 'kwota wpisana ręcznie' : <>{calc.equipCount>1 ? <>Zestaw {calc.equipCount} sprzętów = {calc.equipCount} osobnych kursów<br/></> : null}{f.km||0} km × 4 przejazdy{calc.equipCount>1?` × ${calc.equipCount} sprzęty`:""} = {calc.kmTotal} km<br/>{settings.free_km*4*calc.equipCount} km w cenie · {calc.billKm} km płatne × {settings.km_rate} zł/km</>}</div></span><span>{fmt(calc.transport)}</span></div>
           <div className="calc-line"><span>Dodatki</span><span>{fmt(calc.addonsSum)}</span></div>
-          {calc.voucherAmt>0 && <div className="calc-line" style={{color:"#9a6b00"}}><span>Voucher podarunkowy</span><span>-{fmt(calc.voucherAmt)}</span></div>}
           {calc.customSum!==0 && <div className="calc-line"><span>Uzgodnienia własne</span><span>{fmt(calc.customSum)}</span></div>}
+          {calc.promoDiscAmt>0 && <div className="calc-line" style={{color:"#2d5a3d",fontWeight:600}}><span>🎁 Rabat {calc.promoDiscReason?`(${calc.promoDiscReason}) `:''}{calc.promoDiscPct}%</span><span>-{fmt(calc.promoDiscAmt)}</span></div>}
+          {calc.voucherAmt>0 && <div className="calc-line" style={{color:"#9a6b00"}}><span>Voucher podarunkowy</span><span>-{fmt(calc.voucherAmt)}</span></div>}
           <div className="calc-total"><span>Razem do zapłaty za usługę</span><span>{fmt(calc.total-calc.deposit)}</span></div>
           {calc.zadatek>0 && <div className="calc-line" style={{fontSize:11.5,color:"var(--muted)",marginTop:-4}}><span>&nbsp;&nbsp;w tym zadatek przy rezerwacji{f.zadatek_override!=null && f.zadatek_override!=='' ? ' (ręcznie)':''}</span><span>{fmt(Math.min(calc.zadatek, calc.total-calc.deposit))}</span></div>}
           {f.zadatek_override!=null && f.zadatek_override!=='' && <div style={{display:"flex",justifyContent:"flex-end",marginTop:4}}><button className="btn ghost sm" onClick={()=>set("zadatek_override","")} style={{fontSize:10}}>↻ Zadatek — przelicz auto</button></div>}
@@ -1477,8 +1531,9 @@ function generateOfferPDF(o, equipment, packages, tiers, clients, settings, vouc
   if(calc.transport>0) rows.push('<tr><td>Transport (dojazd i odbiór)</td><td class="right">' + fmt(calc.transport) + '</td></tr>');
   if(addonNames.length) rows.push('<tr><td>Dodatki: ' + addonNames.join(', ') + '</td><td class="right">' + fmt(calc.addonsSum) + '</td></tr>');
   if(customItems.length) customItems.forEach(ci=>{ rows.push('<tr><td>' + ci.label + '</td><td class="right">' + fmt(ci.price) + '</td></tr>'); });
+  if(calc.promoDiscAmt>0) rows.push('<tr><td style="color:#2d5a3d">🎁 Rabat ' + (calc.promoDiscReason?'('+calc.promoDiscReason+') ':'') + calc.promoDiscPct + '%</td><td class="right" style="color:#2d5a3d">− ' + fmt(calc.promoDiscAmt) + '</td></tr>');
   if(calc.voucherAmt>0) rows.push('<tr><td style="color:#9a6b00">🎁 Voucher ' + (o.voucher_code||'') + '</td><td class="right" style="color:#9a6b00">− ' + fmt(calc.voucherAmt) + '</td></tr>');
-  if(calc.discountAmt>0) rows.push('<tr><td style="color:#9a6b00">Rabat</td><td class="right" style="color:#9a6b00">− ' + fmt(calc.discountAmt) + '</td></tr>');
+  if(calc.discountAmt>0) rows.push('<tr><td style="color:#9a6b00">Rabat polecenia</td><td class="right" style="color:#9a6b00">− ' + fmt(calc.discountAmt) + '</td></tr>');
   rows.push('<tr class="total"><td>Razem do zapłaty za wynajem</td><td class="right">' + fmt(payableNow) + '</td></tr>');
 
   // Voucher pokrywa całość (payable <= 0 dzięki voucherAmt) traktujemy jak fully_paid
@@ -1587,9 +1642,10 @@ function OfferDetailModal({offer,onClose,equipment,packages,tiers,clients,settin
         <div className="calc-box">
           <div className="calc-line"><span>Wynajem</span><span>{fmt(calc.rental)}</span></div>
           {calc.discountAmt>0 && <div className="calc-line" style={{color:"#9a6b00"}}><span>Rabat polecenia</span><span>-{fmt(calc.discountAmt)}{calc.discountType==='percent'?` (${calc.discountPct}%)`:''}</span></div>}
-          {calc.voucherAmt>0 && <div className="calc-line" style={{color:"#9a6b00"}}><span>Voucher</span><span>-{fmt(calc.voucherAmt)}</span></div>}
           {calc.transport>0 && <div className="calc-line"><span>Transport</span><span>{fmt(calc.transport)}</span></div>}
           {addonsAndCustom>0 && <div className="calc-line"><span>Dodatki</span><span>{fmt(addonsAndCustom)}</span></div>}
+          {calc.promoDiscAmt>0 && <div className="calc-line" style={{color:"#2d5a3d",fontWeight:600}}><span>🎁 Rabat {calc.promoDiscReason?`(${calc.promoDiscReason}) `:''}{calc.promoDiscPct}%</span><span>-{fmt(calc.promoDiscAmt)}</span></div>}
+          {calc.voucherAmt>0 && <div className="calc-line" style={{color:"#9a6b00"}}><span>Voucher</span><span>-{fmt(calc.voucherAmt)}</span></div>}
           {extSum>0 && <div className="calc-line" style={{color:"#9a6b00",fontWeight:600}}><span>+ Przedłużenie</span><span>{fmt(extSum)}</span></div>}
           <div className="calc-total"><span>Razem do zapłaty za usługę</span><span>{fmt(serviceTotal)}</span></div>
           <div className="calc-line" style={{color:"#9a6b00",fontWeight:700,marginTop:6}}><span>+ Kaucja zwrotna (w dniu wynajmu)</span><span>{fmt(calc.deposit)}</span></div>
@@ -1787,6 +1843,7 @@ function Oferty({offers,setOffers,equipment,packages,tiers,clients,setClients,se
         rate_override: f.rate_override===""?null:+f.rate_override, transport_override: f.transport_override===""?null:+f.transport_override,
         zadatek_override: f.zadatek_override===""?null:+f.zadatek_override, deposit_override: f.deposit_override===""?null:+f.deposit_override,
         voucher_code:f.voucher_code, offer_cost:f.offer_cost, year:f.year, month:f.month, day:f.day, days:f.days||f.qty||1, delivery_address:f.delivery_address||"", internal_note:f.internal_note||"", deposit_returned:!!f.deposit_returned, invoice_required:!!f.invoice_required,
+        promo_discount_pct: +(f.promo_discount_pct||0), promo_discount_reason: f.promo_discount_reason||"",
         frozen_rates: snap.frozen_rates, frozen_settings: snap.frozen_settings };
       if(f.id){
         const newStatus = f.status||"draft";
@@ -2741,7 +2798,7 @@ function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,c
   const periodLabel = key => { if(period==="year") return key; if(period==="quarter"){ const [y,q]=key.split("-Q"); return `${q} kw. ${y}`; } const [y,m]=key.split("-").map(Number); return `${MONTHS[m]} ${y}`; };
   const byPeriod={}; realized.forEach(o=>{ const k=periodKey(o); (byPeriod[k]=byPeriod[k]||[]).push(o); });
   const keyToYm = key => { if(period==="month"){ const [y,m]=key.split("-").map(Number); return {y,m}; } if(period==="quarter"){ const [y,q]=key.split("-Q"); return {y:+y,m:(+q-1)*3}; } return {y:+key,m:0}; };
-  const periodSummary = Object.keys(byPeriod).sort().map(k=>{
+  const periodSummary = Object.keys(byPeriod).sort((a,b)=>periodKeyToDate(period,a)-periodKeyToDate(period,b)).map(k=>{
     const list=byPeriod[k]; const rev=revenueForOffers(list); const net=rev-monthlyCosts;
     const sets=list.filter(isSet); const setRev=revenueForOffers(sets);
     const planList=list.filter(o=>o.status==="accepted"), doneList=list.filter(o=>o.status==="done");
@@ -2764,7 +2821,8 @@ function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,c
       else if(period==="quarter"){ const d=new Date(today.getFullYear(),today.getMonth()-3*i,1); s.add(`${d.getFullYear()}-Q${Math.floor(d.getMonth()/3)+1}`); }
       else { const d=new Date(today.getFullYear(),today.getMonth()-i,1); s.add(`${d.getFullYear()}-${d.getMonth()}`); }
     }
-    return [...s].sort().reverse();
+    // Sortowanie CHRONOLOGICZNE malejąco (najmłodszy na górze) — po dacie, nie po stringu
+    return [...s].sort((a,b)=>periodKeyToDate(period,b)-periodKeyToDate(period,a));
   },[period,Object.keys(byPeriod).join(",")]);
   const thisMonthRevenue = revenueForOffers(byPeriod[activeKey]||[]);
   const thisMonthNet = thisMonthRevenue - monthlyCosts;
@@ -2932,28 +2990,39 @@ function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,c
         </div>);
       })()}
 
-      {/* 🎯 PLAN vs REALIZACJA dla wybranego okresu */}
+      {/* 🎯 PLAN vs REALIZACJA dla wybranego okresu
+          Priorytet: indywidualny plan dla tego okresu > plan globalny z ustawień */}
       {(()=>{
-        const plan = (revenuePlans||[]).find(p=>p.period_type===period && p.period_key===activeKey);
-        if(!plan) return (
+        const indivPlan = (revenuePlans||[]).find(p=>p.period_type===period && p.period_key===activeKey);
+        const globalKey = period==="year" ? "plan_yearly_default" : period==="quarter" ? "plan_quarterly_default" : "plan_monthly_default";
+        const globalAmt = +(settings[globalKey]||0);
+        const source = indivPlan ? "individual" : (globalAmt>0 ? "global" : "none");
+
+        if(source==="none") return (
           <div className="card" style={{marginBottom:16,padding:12,background:"#fcfbf5",border:"1px dashed #d4c89f"}}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
               <div>
                 <div style={{fontSize:12,fontWeight:700,color:"#9a6b00"}}>🎯 Plan zarobkowy na {periodLabelActive}</div>
-                <div style={{fontSize:11,color:"var(--muted)",marginTop:2}}>Brak planu — dodaj w Ustawienia → Plan zarobkowy</div>
+                <div style={{fontSize:11,color:"var(--muted)",marginTop:2}}>Brak planu — dodaj globalny lub indywidualny w Ustawienia → Plan zarobkowy</div>
               </div>
               <span style={{fontSize:11,color:"#9a6b00"}}>— zł</span>
             </div>
           </div>
         );
-        const target = +plan.target_revenue || 0;
+
+        const target = indivPlan ? (+indivPlan.target_revenue||0) : globalAmt;
         const realized = thisMonthRevenue;
         const pct = target>0 ? Math.round((realized/target)*100) : 0;
         const remaining = Math.max(0, target - realized);
         const color = pct >= 100 ? "var(--green-d)" : pct >= 75 ? "#e0a800" : "#9a6b00";
+        const srcLabel = source==="individual" ? "indywidualny" : "domyślny globalny";
+        const srcIcon = source==="individual" ? "🎯" : "🌐";
         return (
           <div className="card" style={{marginBottom:16,padding:14,background:"#f0f7f1",border:"1px solid var(--green)"}}>
-            <div style={{fontSize:12,fontWeight:700,color:"var(--green-d)",textTransform:"uppercase",letterSpacing:.4,marginBottom:8}}>🎯 Plan zarobkowy · {periodLabelActive}</div>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+              <div style={{fontSize:12,fontWeight:700,color:"var(--green-d)",textTransform:"uppercase",letterSpacing:.4}}>🎯 Plan zarobkowy · {periodLabelActive}</div>
+              <span style={{fontSize:10,background:source==="individual"?"#d1e7d7":"#e6edf3",color:source==="individual"?"var(--green-d)":"#3a5a7a",padding:"2px 8px",borderRadius:10,fontWeight:700,letterSpacing:.3}} title={source==="individual"?"Plan ustawiony indywidualnie dla tego okresu":"Plan pobrany z domyślnej kwoty globalnej w Ustawieniach"}>{srcIcon} {srcLabel}</span>
+            </div>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:5}}>
               <span style={{fontSize:13}}>Zrealizowano</span>
               <span style={{fontSize:16,fontWeight:700,color}}>{fmt(realized)} / {fmt(target)}</span>
@@ -2965,7 +3034,8 @@ function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,c
               <span style={{color,fontWeight:700}}>{pct}% planu</span>
               {remaining>0 ? <span style={{color:"var(--muted)"}}>pozostało: <b>{fmt(remaining)}</b></span> : <span style={{color:"var(--green-d)",fontWeight:600}}>✅ Plan osiągnięty! (+{fmt(realized-target)})</span>}
             </div>
-            {plan.note && <div className="muted" style={{fontSize:11,marginTop:6,fontStyle:"italic"}}>💬 {plan.note}</div>}
+            {indivPlan && indivPlan.note && <div className="muted" style={{fontSize:11,marginTop:6,fontStyle:"italic"}}>💬 {indivPlan.note}</div>}
+            {source==="global" && <div className="muted" style={{fontSize:11,marginTop:6}}>💡 Chcesz inną kwotę dla tego konkretnego okresu? Wejdź w Ustawienia → Plan zarobkowy i dodaj indywidualny plan dla <b>{periodLabelActive}</b>.</div>}
           </div>
         );
       })()}
@@ -3109,7 +3179,11 @@ function Ustawienia({settings,setSettings,equipment,setEquipment,packages,setPac
   const MODULES = [
     ["equipment","🛁","Sprzęt",`${equipment.length} pozycji`,"base"],
     ["costs","💰","Koszty stałe",`${costs.length} pozycji`,"base"],
-    ["revenue_plans","🎯","Plan zarobkowy",`${(revenuePlans||[]).length} planów`,"base"],
+    ["revenue_plans","🎯","Plan zarobkowy",(()=>{
+      const hasGlobal = (+settings.plan_monthly_default||0)>0 || (+settings.plan_quarterly_default||0)>0 || (+settings.plan_yearly_default||0)>0;
+      const n = (revenuePlans||[]).length;
+      return `${hasGlobal?"🌐 globalny · ":""}${n} ${n===1?"indywidualny":"indywidualnych"}`;
+    })(),"base"],
     ["transport","🚐","Transport","km w cenie i stawka","base"],
     ["payments","💳","Płatności","zadatek, BLIK","base"],
     ["packages","🎁","Pakiety / dodatki",`${packages.length} pozycji`,"marketing"],
@@ -3268,9 +3342,33 @@ function Ustawienia({settings,setSettings,equipment,setEquipment,packages,setPac
       </>)}
 
       {mod==="revenue_plans" && (<>
-      <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"0 0 8px"}}>🎯 Plan zarobkowy na przyszłe okresy</h3>
+      <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"0 0 8px"}}>🎯 Plan zarobkowy</h3>
+
+      {/* === PLAN GLOBALNY (domyślny dla każdego okresu) === */}
+      <div className="card" style={{marginBottom:12,background:"#eef5ff",border:"1px solid #4a7fb8"}}>
+        <div style={{fontSize:12,fontWeight:700,color:"#2b5c8f",marginBottom:4}}>🌐 Plan domyślny (globalny)</div>
+        <div className="muted" style={{fontSize:11,marginBottom:10}}>Kwota stosowana automatycznie do <b>każdego</b> okresu danego typu, gdy nie ma ustawionego planu indywidualnego. Indywidualny plan dla konkretnego miesiąca/kwartału/roku <b>nadpisuje</b> globalny.</div>
+        <div className="row3">
+          <div>
+            <label style={{fontSize:11,color:"var(--muted)"}}>Miesięcznie (zł)</label>
+            <input type="number" defaultValue={settings.plan_monthly_default||""} key={"gm-"+(settings.plan_monthly_default||0)} onBlur={e=>saveSettings({plan_monthly_default:+e.target.value||0})} placeholder="np. 15000"/>
+          </div>
+          <div>
+            <label style={{fontSize:11,color:"var(--muted)"}}>Kwartalnie (zł)</label>
+            <input type="number" defaultValue={settings.plan_quarterly_default||""} key={"gq-"+(settings.plan_quarterly_default||0)} onBlur={e=>saveSettings({plan_quarterly_default:+e.target.value||0})} placeholder="np. 45000"/>
+          </div>
+          <div>
+            <label style={{fontSize:11,color:"var(--muted)"}}>Rocznie (zł)</label>
+            <input type="number" defaultValue={settings.plan_yearly_default||""} key={"gy-"+(settings.plan_yearly_default||0)} onBlur={e=>saveSettings({plan_yearly_default:+e.target.value||0})} placeholder="np. 180000"/>
+          </div>
+        </div>
+        <div className="muted" style={{fontSize:11,marginTop:8}}>
+          💡 Przykład: wpisz miesięcznie 15 000 zł — raport pokaże ten plan dla <b>każdego</b> miesiąca. Jeśli grudzień ma być wyższy (np. 25 000 zł) — dodaj poniżej indywidualny plan dla grudnia i tylko on się pokaże.
+        </div>
+      </div>
+
       <div className="card" style={{marginBottom:12,background:"#f0f7f1",border:"1px solid var(--green)"}}>
-        <div style={{fontSize:12,fontWeight:700,color:"var(--green-d)",marginBottom:8}}>➕ Dodaj / zaktualizuj plan</div>
+        <div style={{fontSize:12,fontWeight:700,color:"var(--green-d)",marginBottom:8}}>➕ Dodaj / zaktualizuj plan indywidualny (nadpisuje globalny)</div>
         <div style={{display:"flex",gap:6,marginBottom:8,flexWrap:"wrap"}}>
           {["month","quarter","year"].map(p=>(<button key={p} className={"btn sm "+(planType===p?"primary":"ghost")} onClick={()=>setPlanType(p)}>{p==="month"?"Miesiąc":p==="quarter"?"Kwartał":"Rok"}</button>))}
         </div>
@@ -3312,19 +3410,31 @@ function Ustawienia({settings,setSettings,equipment,setEquipment,packages,setPac
 
       <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"14px 0 8px"}}>Istniejące plany</h3>
       {(revenuePlans||[]).length===0 && <div className="empty">Brak zapisanych planów. Dodaj pierwszy powyżej.</div>}
-      {(revenuePlans||[]).slice().sort((a,b)=>String(b.period_key).localeCompare(String(a.period_key))).map(p=>(
-        <div key={p.id} className="card" style={{marginBottom:8,padding:"10px 12px",display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
-          <div style={{flex:1,minWidth:150}}>
-            <div style={{fontWeight:700,color:"var(--green-d)"}}>
-              {p.period_type==="year"?"📅 Rok":p.period_type==="quarter"?"📅 Kwartał":"📅 Miesiąc"}: {planLabel(p.period_type,p.period_key)}
-            </div>
-            {p.note && <div style={{fontSize:11,color:"var(--muted)",fontStyle:"italic",marginTop:2}}>💬 {p.note}</div>}
+      {/* Grupujemy po typie (miesiące → kwartały → lata), w każdej grupie CHRONOLOGICZNIE malejąco (najmłodszy na górze) */}
+      {(()=>{
+        const order = {month:0, quarter:1, year:2};
+        const groupTitle = {month:"📅 Miesiące", quarter:"📅 Kwartały", year:"📅 Lata"};
+        const byType = {month:[], quarter:[], year:[]};
+        (revenuePlans||[]).forEach(p=>{ (byType[p.period_type]||byType.month).push(p); });
+        return ["month","quarter","year"].filter(t=>byType[t].length>0).map(t=>(
+          <div key={t} style={{marginBottom:12}}>
+            <div style={{fontSize:11,color:"var(--muted)",textTransform:"uppercase",letterSpacing:.4,margin:"6px 0 6px",fontWeight:700}}>{groupTitle[t]} ({byType[t].length})</div>
+            {byType[t].slice().sort((a,b)=>periodKeyToDate(t,b.period_key)-periodKeyToDate(t,a.period_key)).map(p=>(
+              <div key={p.id} className="card" style={{marginBottom:8,padding:"10px 12px",display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
+                <div style={{flex:1,minWidth:150}}>
+                  <div style={{fontWeight:700,color:"var(--green-d)"}}>
+                    {planLabel(p.period_type,p.period_key)}
+                  </div>
+                  {p.note && <div style={{fontSize:11,color:"var(--muted)",fontStyle:"italic",marginTop:2}}>💬 {p.note}</div>}
+                </div>
+                <input type="number" defaultValue={p.target_revenue} onBlur={e=>updPlan(p.id,{target_revenue:+e.target.value||0})} style={{width:110,fontWeight:700,textAlign:"right"}}/>
+                <span style={{fontSize:12}}>zł</span>
+                <button className="btn danger sm" onClick={()=>{ if(confirm("Usunąć plan "+planLabel(p.period_type,p.period_key)+"?")) delPlan(p.id); }}>Usuń</button>
+              </div>
+            ))}
           </div>
-          <input type="number" defaultValue={p.target_revenue} onBlur={e=>updPlan(p.id,{target_revenue:+e.target.value||0})} style={{width:110,fontWeight:700,textAlign:"right"}}/>
-          <span style={{fontSize:12}}>zł</span>
-          <button className="btn danger sm" onClick={()=>{ if(confirm("Usunąć plan "+planLabel(p.period_type,p.period_key)+"?")) delPlan(p.id); }}>Usuń</button>
-        </div>
-      ))}
+        ));
+      })()}
       <div className="muted" style={{fontSize:11,marginTop:10}}>ℹ️ Plan pojawi się w Raporcie — pasek postępu pokaże % realizacji dla wybranego okresu.</div>
       </>)}
 
