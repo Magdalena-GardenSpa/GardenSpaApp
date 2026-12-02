@@ -2765,9 +2765,40 @@ function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,c
   const [period,setPeriod]=useState("month");
   const [selectedKey,setSelectedKey]=useState(null); // null = bieżący
   const [showRoi,setShowRoi]=useState(false);
-  const monthlyCosts = costs.filter(c=>c.period==="monthly").reduce((s,c)=>s+(+c.amount||0),0);
+  // === KOSZTY — klasyfikacja ===
+  // period: 'monthly' (stały miesięczny), 'per_rental' (per wynajem), 'once' (jednorazowy)
+  // applies_to: 'all' | 'balia' | 'sauna' | 'eq:<id>' — czego koszt dotyczy
+  const monthlyFixedCosts = costs.filter(c=>c.period==="monthly").reduce((s,c)=>s+(+c.amount||0),0); // niezależne od wynajmów (ubezpieczenie)
   const oneOffCosts = costs.filter(c=>c.period==="once").reduce((s,c)=>s+(+c.amount||0),0);
   const totalInvestment = equipment.reduce((s,e)=>s+(+e.purchase_cost||0),0);
+
+  // Zlicza ile wynajmów w danej liście pasuje do applies_to kosztu
+  const matchesAppliesTo = (o, applies_to) => {
+    if(!applies_to || applies_to==="all") return true;
+    const eqIds = [o.equipment_id, ...(o.extra_equip_ids||[])];
+    if(applies_to.startsWith("eq:")){ return eqIds.includes(applies_to.slice(3)); }
+    if(applies_to==="balia" || applies_to==="sauna"){
+      return eqIds.some(id=>{
+        const e = equipment.find(x=>x.id===id); if(!e) return false;
+        const t = (e.type||"").toLowerCase(); const n = (e.name||"").toLowerCase();
+        if(applies_to==="sauna") return t==="sauna" || n.includes("sauna");
+        if(applies_to==="balia") return t==="balia" || n.includes("balia");
+        return false;
+      });
+    }
+    return false;
+  };
+  const perRentalCosts = costs.filter(c=>c.period==="per_rental");
+  // Koszty per-rental dla danej listy ofert (jednego miesiąca): dla każdego kosztu × liczba pasujących wynajmów
+  const perRentalCostsFor = (list) => perRentalCosts.reduce((s,c)=>{
+    const matchCount = list.filter(o=>matchesAppliesTo(o, c.applies_to||"all")).length;
+    return s + matchCount * (+c.amount||0);
+  },0);
+  // Zwraca pełne koszty dla jednego okresu-miesiąca: stałe miesięczne + per-rental na podstawie ofert w miesiącu
+  const costsForPeriod = (list) => monthlyFixedCosts + perRentalCostsFor(list);
+
+  // Zachowana dla kompatybilności (stary kod używał monthlyCosts)
+  const monthlyCosts = monthlyFixedCosts;
   const netOf = (o,calc) => calc.total - calc.deposit - (+o.offer_cost||0);
   const revenueForOffers = (list) => list.reduce((s,o)=>{ const calc = computeCalc(o,equipment,settings,packages,clients,vouchers); return s+netOf(o,calc); },0);
   const realized = offers.filter(o=>o.status==="done"||o.status==="accepted");
@@ -2814,17 +2845,59 @@ function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,c
     return {target:0, source:"none"};
   };
 
+  // === WIDOK KASOWY (cash flow) ===
+  // Voucher = pieniądze wpłynęły w miesiącu KUPNA (created_at vouchera), nie w miesiącu wynajmu.
+  // Dlatego dla każdego miesiąca liczymy:
+  //   1) Przychód z ofert tego miesiąca MINUS kwota voucherów użytych w tych ofertach
+  //      (bo tę część klient zapłacił wcześniej, przy kupnie vouchera)
+  //   2) PLUS wartość voucherów ze statusem "paid_full" których created_at = ten miesiąc
+  //      (pieniądze realnie wtedy wpłynęły)
+  const voucherInflowForKey = k => {
+    let amt = 0, cnt = 0;
+    (vouchers||[]).forEach(v=>{
+      if(v.payment_status !== "paid_full") return;
+      if(!v.created_at) return;
+      const d = new Date(v.created_at);
+      const vk = periodKey({year:d.getFullYear(), month:d.getMonth()});
+      if(vk === k){ amt += (+v.agreed_total || +v.value || 0); cnt++; }
+    });
+    return {amt, cnt};
+  };
+  const cashRevenueForOffers = list => list.reduce((s,o)=>{
+    const calc = computeCalc(o,equipment,settings,packages,clients,vouchers);
+    return s + netOf(o,calc) - (+calc.voucherAmt||0);
+  },0);
+
   const periodSummary = Object.keys(byPeriod).sort((a,b)=>periodKeyToDate(period,a)-periodKeyToDate(period,b)).map(k=>{
-    const list=byPeriod[k]; const rev=revenueForOffers(list); const net=rev-monthlyCosts;
-    const sets=list.filter(isSet); const setRev=revenueForOffers(sets);
-    const planList=list.filter(o=>o.status==="accepted"), doneList=list.filter(o=>o.status==="done");
+    const list=byPeriod[k];
+    const rentalCash = cashRevenueForOffers(list);                        // kasa z ofert w miesiącu wynajmu (bez vouchera)
+    const {amt:voucherInflowAmt, cnt:voucherInflowCount} = voucherInflowForKey(k); // kasa z kupionych voucherów
+    const rev = rentalCash + voucherInflowAmt;                             // ŁĄCZNY przychód KASOWY tego miesiąca
+    const perRentalCostAmt = perRentalCostsFor(list);                      // koszty per-wynajem dla tych ofert
+    const monthCost = monthlyFixedCosts + perRentalCostAmt;                // łączne koszty tego miesiąca
+    const net = rev - monthCost;
+    const sets=list.filter(isSet); const setRev=revenueForOffers(sets);    // udział zestawów — w widoku memoriałowym (pokazowym)
+    // Pewne pieniądze = zrealizowane (done) + zarezerwowane już opłacone (accepted + fully_paid)
+    //                   + zarezerwowane pokryte w całości voucherem (kasa była wcześniej)
+    // Do opłacenia = zarezerwowane BEZ pełnej wpłaty (accepted && !fully_paid && !voucherCoversAll)
+    const isEffectivelyPaid = o => {
+      if(o.fully_paid) return true;
+      const calc = computeCalc(o,equipment,settings,packages,clients,vouchers);
+      const payableNow = calc.total - calc.deposit - (+o.offer_cost||0);
+      return calc.voucherAmt > 0 && payableNow <= 0;
+    };
+    const certainList = list.filter(o=>o.status==="done" || (o.status==="accepted" && isEffectivelyPaid(o)));
+    const pendingList = list.filter(o=>o.status==="accepted" && !isEffectivelyPaid(o));
     const byEq={}; list.forEach(o=>{ const calc=computeCalc(o,equipment,settings,packages,clients,vouchers); const k=isSet(o)?("SET:"+setLabel(o)):o.equipment_id; byEq[k]=(byEq[k]||0)+netOf(o,calc); });
     let bestId=null,bestRev=-1; Object.entries(byEq).forEach(([id,r])=>{ if(r>bestRev){bestRev=r;bestId=id;} });
     const bestName = bestId && bestId.startsWith("SET:") ? "🔗 "+bestId.slice(4) : ((equipment.find(e=>e.id===bestId)||{}).name||"—");
     const {target, source} = planTargetFor(k);
     const targetPct = target>0 ? Math.round((rev/target)*100) : 0;
-    return {label:periodLabel(k), ym:keyToYm(k), revenue:rev, net, count:list.length, setCount:sets.length, setRev,
-      planRev:revenueForOffers(planList), planCount:planList.length, doneRev:revenueForOffers(doneList), doneCount:doneList.length,
+    return {label:periodLabel(k), ym:keyToYm(k), revenue:rev, rentalCash, voucherInflowAmt, voucherInflowCount, net,
+      costFixed:monthlyFixedCosts, costPerRental:perRentalCostAmt, costTotal:monthCost,
+      count:list.length, setCount:sets.length, setRev,
+      certainRev:revenueForOffers(certainList), certainCount:certainList.length,
+      pendingRev:revenueForOffers(pendingList), pendingCount:pendingList.length,
       bestName, bestRev:bestRev>0?bestRev:0, target, targetSource:source, targetPct};
   }).reverse();
 
@@ -2842,7 +2915,10 @@ function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,c
     // Sortowanie CHRONOLOGICZNE malejąco (najmłodszy na górze) — po dacie, nie po stringu
     return [...s].sort((a,b)=>periodKeyToDate(period,b)-periodKeyToDate(period,a));
   },[period,Object.keys(byPeriod).join(",")]);
-  const thisMonthRevenue = revenueForOffers(byPeriod[activeKey]||[]);
+  // Cash flow — revenue aktywnego okresu = rentalCash (bez voucherów) + voucherInflow (opłacone w tym miesiącu)
+  const thisMonthRentalCash = cashRevenueForOffers(byPeriod[activeKey]||[]);
+  const {amt:thisMonthVoucherInflow, cnt:thisMonthVoucherInflowCount} = voucherInflowForKey(activeKey);
+  const thisMonthRevenue = thisMonthRentalCash + thisMonthVoucherInflow;
   const thisMonthNet = thisMonthRevenue - monthlyCosts;
   const marginPct = thisMonthRevenue>0 ? Math.round((thisMonthNet/thisMonthRevenue)*100) : 0;
   const allTimeRevenue = revenueForOffers(realized);
@@ -2894,7 +2970,7 @@ function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,c
   const periodLabelActive = periodLabel(activeKey);
   return (
     <div>
-      <div className="topbar"><div><h1>Raport</h1><p>Przychody, koszty, ROI</p></div></div>
+      <div className="topbar"><div><h1>Raport</h1><p>Przychody (kasowo), koszty wg kategorii, ROI</p></div></div>
       <div className="card" style={{marginBottom:12,padding:"10px 12px",background:"#f0f7f1",border:"1px solid var(--green)"}}>
         <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:8}}>
           <span style={{fontSize:12,fontWeight:700,color:"var(--green-d)",textTransform:"uppercase",letterSpacing:.3}}>📊 Dane za:</span>
@@ -3144,7 +3220,12 @@ function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,c
         const srcLabel = m.targetSource==="individual" ? "indywidualny" : m.targetSource==="default_year" ? "domyślny rocz." : "";
         return (<div key={i} className="card" style={{marginBottom:8,cursor:"pointer"}} onClick={()=>goCalendar&&goCalendar(m.ym.y,m.ym.m)}>
           <div style={{display:"flex",justifyContent:"space-between",fontWeight:700,color:"var(--green-d)"}}><span>{m.label} <span style={{fontSize:11,fontWeight:400,color:"var(--muted)"}}>→ kalendarz</span></span><span className="muted" style={{fontWeight:400}}>{m.count} zlec.{m.setCount?` · 🔗 ${m.setCount}`:""}</span></div>
-          <div style={{display:"flex",justifyContent:"space-between",fontSize:12,marginTop:3}}><span className="muted">Przychód: {fmt(m.revenue)}</span><span style={{color:m.net>=0?"var(--green-d)":"#b3261e",fontWeight:700}}>Netto: {fmt(m.net)}</span></div>
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:12,marginTop:3}}><span className="muted">Przychód (kasowy): {fmt(m.revenue)}</span><span style={{color:m.net>=0?"var(--green-d)":"#b3261e",fontWeight:700}}>Netto: {fmt(m.net)}</span></div>
+          {m.voucherInflowCount>0 && <div style={{fontSize:11,color:"#9a6b00",marginTop:3,fontStyle:"italic"}}>💳 w tym {fmt(m.voucherInflowAmt)} z vouchera {m.voucherInflowCount>1?`(${m.voucherInflowCount} szt)`:""} opłaconego w tym miesiącu</div>}
+          <div style={{fontSize:11,color:"var(--muted)",marginTop:2,fontStyle:"italic"}}>
+            💸 Koszty: {fmt(m.costTotal)}
+            {(m.costFixed>0 || m.costPerRental>0) && <> ({m.costFixed>0 ? `stałe ${fmt(m.costFixed)}` : ""}{m.costFixed>0 && m.costPerRental>0 ? " + " : ""}{m.costPerRental>0 ? `per wynajem ${fmt(m.costPerRental)}` : ""})</>}
+          </div>
           {/* 🎯 PLAN ZAROBKOWY dla tego okresu */}
           {m.target>0 ? (
             <div style={{marginTop:5,paddingTop:5,borderTop:"1px solid var(--line)"}}>
@@ -3161,9 +3242,9 @@ function Raport({offers,setOffers,equipment,settings,packages,clients,vouchers,c
               🎯 Brak planu zarobkowego dla tego okresu (ustaw w Ustawienia → Plan zarobkowy)
             </div>
           )}
-          <div style={{display:"flex",justifyContent:"space-between",fontSize:11.5,marginTop:4,paddingTop:4,borderTop:"1px solid var(--line)"}}>
-            <span style={{color:"#3b6fd6"}}>📅 Rezerwacje: {fmt(m.planRev)} ({m.planCount})</span>
-            <span style={{color:"var(--green-d)"}}>✅ Zrealizowane: {fmt(m.doneRev)} ({m.doneCount})</span>
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:11.5,marginTop:4,paddingTop:4,borderTop:"1px solid var(--line)",gap:8,flexWrap:"wrap"}}>
+            <span style={{color:"var(--green-d)"}} title="Pieniądze pewne: oferty już zrealizowane + oferty zarezerwowane, ale opłacone w 100%">✅ Pewne: {fmt(m.certainRev)} ({m.certainCount})</span>
+            <span style={{color:m.pendingCount>0?"#9a6b00":"var(--muted)"}} title="Oferty zarezerwowane z brakującą dopłatą lub tylko zadatkiem">⏳ Do opłacenia: {fmt(m.pendingRev)} ({m.pendingCount})</span>
           </div>
           {m.setCount>0 && <div style={{fontSize:11,color:"#9a6b00",marginTop:3}}>🔗 Zestawy: {m.setCount} · {fmt(m.setRev)}</div>}
           {m.bestRev>0 && <div style={{fontSize:11,color:"#9a6b00",marginTop:3}}>🏆 Najlepszy: {m.bestName} ({fmt(m.bestRev)})</div>}
@@ -3401,16 +3482,45 @@ function Ustawienia({settings,setSettings,equipment,setEquipment,packages,setPac
       </>)}
 
       {mod==="costs" && (<>
-      <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"0 0 8px"}}>Koszty stałe (do raportu)</h3>
+      <h3 style={{fontSize:12,color:"var(--muted)",textTransform:"uppercase",margin:"0 0 8px"}}>Koszty (do raportu)</h3>
+      <div className="muted" style={{fontSize:11,marginBottom:10,padding:"8px 10px",background:"#fcfbf5",border:"1px dashed #d4c89f",borderRadius:6}}>
+        💡 <b>Typ kosztu</b>:<br/>
+        • <b>Miesięcznie</b> — stały koszt co miesiąc niezależnie od liczby wynajmów (np. ubezpieczenie)<br/>
+        • <b>Per wynajem</b> — koszt mnożony × liczba wynajmów w miesiącu (np. mycie, paliwo)<br/>
+        • <b>Jednorazowo</b> — koszt rozłożony na cały ROI (np. zakup narzędzi)<br/>
+        💡 <b>Dotyczy</b>: wybierz których wynajmów ten koszt dotyczy (dla „per wynajem" — tylko te wynajmy go wyzwalają; dla miesięcznego — informacyjnie).
+      </div>
       {costs.map(c=>(<div key={c.id} className="card" style={{marginBottom:9}}>
         <div style={{display:"flex",gap:8,marginBottom:6}}>
-          <input style={{fontWeight:700,flex:1}} defaultValue={c.name} onBlur={ev=>updCost(c.id,{name:ev.target.value})}/>
-          <input type="number" style={{width:90}} defaultValue={c.amount} onBlur={ev=>updCost(c.id,{amount:+ev.target.value||0})}/>
+          <input style={{fontWeight:700,flex:1}} defaultValue={c.name} onBlur={ev=>updCost(c.id,{name:ev.target.value})} placeholder="np. Mycie i konserwacja"/>
+          <input type="number" style={{width:90}} defaultValue={c.amount} onBlur={ev=>updCost(c.id,{amount:+ev.target.value||0})} placeholder="zł"/>
         </div>
-        <div style={{display:"flex",gap:8,alignItems:"center"}}>
-          <select defaultValue={c.period} onChange={ev=>updCost(c.id,{period:ev.target.value})}>
-            <option value="monthly">Miesięcznie</option><option value="once">Jednorazowo</option>
-          </select>
+        <div className="row2" style={{marginBottom:6,gap:6}}>
+          <div>
+            <label style={{fontSize:10,color:"var(--muted)"}}>Typ</label>
+            <select defaultValue={c.period||"monthly"} onChange={ev=>updCost(c.id,{period:ev.target.value})} style={{width:"100%"}}>
+              <option value="monthly">Miesięcznie (stały)</option>
+              <option value="per_rental">Per wynajem (× liczba)</option>
+              <option value="once">Jednorazowo</option>
+            </select>
+          </div>
+          <div>
+            <label style={{fontSize:10,color:"var(--muted)"}}>Dotyczy</label>
+            <select defaultValue={c.applies_to||"all"} onChange={ev=>updCost(c.id,{applies_to:ev.target.value})} style={{width:"100%"}}>
+              <option value="all">Wszystkie wynajmy</option>
+              <option value="balia">Tylko balie (dowolne)</option>
+              <option value="sauna">Tylko sauny (dowolne)</option>
+              {equipment.map(e=>(<option key={e.id} value={"eq:"+e.id}>Tylko: {e.name}</option>))}
+            </select>
+          </div>
+        </div>
+        <div style={{display:"flex",gap:8,alignItems:"center",justifyContent:"space-between"}}>
+          <span className="muted" style={{fontSize:11,fontStyle:"italic"}}>
+            {c.period==="per_rental"
+              ? `→ ${fmt(+c.amount||0)} × liczba wynajmów ${c.applies_to==="all"?"":`(${c.applies_to==="balia"?"balii":c.applies_to==="sauna"?"saun":(equipment.find(e=>"eq:"+e.id===c.applies_to)||{}).name||"?"})`}`
+              : c.period==="once" ? "→ rozliczany jednorazowo (ROI)"
+              : "→ co miesiąc, niezależnie"}
+          </span>
           <button className="btn danger sm" onClick={()=>delCost(c.id)}>Usuń</button>
         </div>
       </div>))}
